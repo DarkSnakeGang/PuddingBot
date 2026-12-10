@@ -3,6 +3,7 @@
 emoji_map.json
 repo_watch_state.json
 wr_watch_state.json
+random_image_state.json
 __pycache__/
 *.py[cod]
 *$py.class

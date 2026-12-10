@@ -16,6 +16,7 @@ import wall
 import wall.stream as wall_stream
 from wall import PatternResult
 from cogs.dm_media import message_has_http_url
+from cogs.random_images import allows_random_images
 
 # Load Token
 load_dotenv()
@@ -256,20 +257,14 @@ async def on_ready() -> None:
         if poi_channel is not None:
             asyncio.create_task(purge_non_poi_messages(poi_channel))
 
-@bot.event
-async def on_message(message: Message) -> None:
-    if message.author == bot.user or message.author.bot:
+async def _maybe_send_random_memes(message: Message, user_message: str) -> None:
+    """Surprise meme images triggered by this message.
+
+    Skipped when the author has turned random images off with /random-images.
+    Everyone else, including people who never used the command, still gets them.
+    """
+    if not allows_random_images(message.author.id):
         return
-
-    username: str = str(message.author)
-    user_message: str = message.content
-    channel: str = str(message.channel)
-    in_poi = is_poi_channel(message.channel)
-
-    print(f'[{channel}] {username}: "{user_message}"')
-    if in_poi and not (is_allowed_poi_message(user_message) and not message.attachments):
-        # Full-history sweep runs once at startup; live messages are checked one by one
-        asyncio.create_task(_delete_one_quietly(message))
 
     # 1/67 easter egg when someone actually writes 67
     if mentions_67(user_message) and random.randint(1, 67) == 1 and os.path.isfile(SIXTY_SEVEN_ASSET):
@@ -420,6 +415,25 @@ async def on_message(message: Message) -> None:
         except Exception as e:
             print(f"Failed to send bad rng meme: {e}")
 
+
+@bot.event
+async def on_message(message: Message) -> None:
+    if message.author == bot.user or message.author.bot:
+        return
+
+    username: str = str(message.author)
+    user_message: str = message.content
+    channel: str = str(message.channel)
+    in_poi = is_poi_channel(message.channel)
+
+    print(f'[{channel}] {username}: "{user_message}"')
+    if in_poi and not (is_allowed_poi_message(user_message) and not message.attachments):
+        # Full-history sweep runs once at startup; live messages are checked one by one
+        asyncio.create_task(_delete_one_quietly(message))
+
+    # Opt-out is per user (/random-images). Everyone else still gets meme images.
+    await _maybe_send_random_memes(message, user_message)
+
     if not (user_message.lower()[:3] == 'gif' and in_poi):
         # DM links are handled by cogs.dm_media — skip AI chatter for those
         is_dm = message.guild is None
@@ -529,6 +543,7 @@ async def load_extensions():
         'cogs.fastsnakestats',
         'cogs.image_tools',
         'cogs.mkv_convert',
+        'cogs.random_images',
         'cogs.repo_watcher',
         'cogs.wall_commands',
     ):

@@ -228,6 +228,8 @@ async def _apply_repo_update(set_status: StatusCallback) -> tuple[bool, bool, st
             "repo_watch_state.json",
             "-e",
             "wr_watch_state.json",
+            "-e",
+            "random_image_state.json",
         ],
         timeout=60,
     )

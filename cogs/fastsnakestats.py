@@ -14,6 +14,7 @@ import ce_aggregates
 import data_management as dm
 from . import embed_limits
 from . import wr_watch
+from .random_images import inhuman_joke_instead_of_board
 from . import stats_charts
 
 # google-snake channel (snake emoji) — https://discord.com/channels/723093146954760222/723093815786864661
@@ -4699,7 +4700,8 @@ class FastSnakeStats(commands.Cog):
                 )
                 return
 
-            if tier_value == "Inhuman" and random.randint(1, 25) == 1:
+            # 1/25 joke image, unless this user turned random images off
+            if tier_value == "Inhuman" and inhuman_joke_instead_of_board(interaction.user.id):
                 gif_path = os.path.join(os.path.dirname(os.path.dirname(__file__)), "assets", "unheld_inhuman.gif")
                 await interaction.followup.send(
                     file=discord.File(gif_path, filename="unheld_inhuman.gif")
@@ -5428,6 +5430,7 @@ class FastSnakeStats(commands.Cog):
             "- `/about` — FastSnakeStats credits and community links\n"
             "- `/verified` — verified speedrun.com runs and who verified them (both games, Google Snake, or CE)\n"
             "- `/caption` — ESMBot-style caption on an image or GIF\n"
+            "- `/random-images` — random meme images on or off for you (default on)\n"
             "- Select Image — right-click a message → Apps → Select Image\n"
             "- `/wallall` — solve small-board Wall All (paste pudding `pattern 12…` copy, or a 90-cell 0/1 or 1/2 grid)\n"
             "- `pattern <grid>` — same solver; pudding clipboard paste works as-is\n"

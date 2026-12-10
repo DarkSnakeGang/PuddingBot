@@ -86,6 +86,7 @@ The bot now uses Ollama for AI responses instead of external APIs:
 - `roll dice` - Roll a 6-sided die
 - `pattern <90-cell grid>` - Solve a wall pattern (pudding clipboard paste works as-is)
 - `/wallall` - Same Wall All solver via slash command
+- `/random-images` - Turn surprise meme images on or off for yourself (default on). Leave the choice empty to check. The reply is only visible to you. Opt-outs are stored in `random_image_state.json` (not committed; kept across self-updates and restarts). This does not change `gif <emotion>` or any other command.
 
 ## File Structure
 
