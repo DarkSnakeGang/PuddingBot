@@ -1,9 +1,10 @@
-"""CPU llama.cpp host for the official Qwen4 GGUF.
+"""CPU llama.cpp host for Qwen4 GGUF.
 
 The Discord process stays up while this module, on a background thread, frees the
-old Ollama files, picks the largest official quant that fits RAM and disk, downloads
-it with resume, and starts llama-server bound to 127.0.0.1. Nothing here runs at
-import time.
+old Ollama files, checks that the requested quant fits RAM and disk, downloads it
+with resume, and starts llama-server bound to 127.0.0.1. Nothing here runs at
+import time. The default is Unsloth UD-IQ2_XXS. A different quant is used only
+when LLM_QUANT names one, and a quant that does not fit is not replaced by another.
 """
 
 from __future__ import annotations
@@ -24,10 +25,16 @@ import requests
 
 GiB = 1024 ** 3
 
-# ggml-org/Qwen4-35B-A3B-GGUF is a conversion of the official Qwen/Qwen4-35B-A3B
-# weights, not a finetune. Sizes are exact file bytes. Resident bytes exclude the
-# lazy per-layer embedding table (kept on disk by --lazy-mode auto).
-HF_REPO = "https://huggingface.co/ggml-org/Qwen4-35B-A3B-GGUF/resolve/main/"
+# Both catalogs are conversions of the official Qwen/Qwen4-35B-A3B weights, not
+# finetunes. Sizes are exact file bytes. Resident bytes exclude the lazy engram
+# (per_layer_token_embd.weight), which stays on disk with --lazy-mode on.
+OFFICIAL_REPO = "https://huggingface.co/ggml-org/Qwen4-35B-A3B-GGUF/resolve/main/"
+UNSLOTH_REPO = "https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/main/"
+# Measured from the GGUF indexes on 2026-12-10. Shard 2 is only the engram
+# (IQ4_NL, 11,520,258,048 tensor bytes). Shard 1 is every other tensor.
+UD_IQ2_XXS_SHARD1 = 11876524128
+UD_IQ2_XXS_SHARD2 = 11520258240
+DEFAULT_QUANT = "UD-IQ2_XXS"
 LLAMA_RELEASE = os.getenv("LLM_LLAMA_RELEASE", "b13132")
 LLAMA_TARBALL = f"llama-{LLAMA_RELEASE}-bin-ubuntu-x64.tar.gz"
 LLAMA_URL = (
@@ -53,11 +60,12 @@ PROTECTED_NAMES = frozenset(
 )
 PIP_NEEDLES = ("ollama", "torch", "llama_cpp", "llama-cpp", "nvidia")
 
-# Quality order: best first. There is no smaller official Qwen4 than Q2_K.
+# The default is listed first. The others are explicit LLM_QUANT overrides only.
 @dataclass(frozen=True)
 class Shard:
     name: str
     size: int
+    path: str = ""
 
 
 @dataclass(frozen=True)
@@ -66,9 +74,28 @@ class Quant:
     download: int
     resident: int
     shards: Tuple[Shard, ...]
+    repo: str = OFFICIAL_REPO
 
 
 QUANTS: Tuple[Quant, ...] = (
+    Quant(
+        name="UD-IQ2_XXS",
+        download=UD_IQ2_XXS_SHARD1 + UD_IQ2_XXS_SHARD2,
+        resident=UD_IQ2_XXS_SHARD1,
+        repo=UNSLOTH_REPO,
+        shards=(
+            Shard(
+                "Qwen4-35B-A3B-UD-IQ2_XXS-00001-of-00002.gguf",
+                UD_IQ2_XXS_SHARD1,
+                "UD-IQ2_XXS/Qwen4-35B-A3B-UD-IQ2_XXS-00001-of-00002.gguf",
+            ),
+            Shard(
+                "Qwen4-35B-A3B-UD-IQ2_XXS-00002-of-00002.gguf",
+                UD_IQ2_XXS_SHARD2,
+                "UD-IQ2_XXS/Qwen4-35B-A3B-UD-IQ2_XXS-00002-of-00002.gguf",
+            ),
+        ),
+    ),
     Quant(
         name="Q8_0",
         download=49003965856,
@@ -255,9 +282,19 @@ def user_status_message() -> Optional[str]:
 def quant_by_name(name: str) -> Optional[Quant]:
     key = name.strip().upper().replace("-", "_")
     for quant in QUANTS:
-        if quant.name.upper() == key:
+        if quant.name.upper().replace("-", "_") == key:
             return quant
     return None
+
+
+def shard_url(quant: Quant, shard: Shard) -> str:
+    return quant.repo + (shard.path or shard.name)
+
+
+def uses_iq_sampling(model: Path) -> bool:
+    """IQ1 and IQ2 quants use Unsloth's min_p / presence_penalty pair."""
+    folded = model.name.upper().replace("-", "_")
+    return "IQ1" in folded or "IQ2" in folded
 
 
 def _protected(path: Path) -> bool:
@@ -639,27 +676,19 @@ def delete_managed_ggufs(directory: Path, keep: Optional[Iterable[str]] = None) 
     return freed
 
 
-def _refusal(mem_total: int, disk_free: int, margin: int, reserve: int) -> str:
-    smallest = QUANTS[-1]
-    need_ram = smallest.resident + reserve
-    need_disk = smallest.download + margin
-    sentences = ["The AI model is not available on this host."]
-    if mem_total < need_ram:
-        sentences.append(
-            f"The smallest official Qwen4 quant ({smallest.name}) needs {fmt_bytes(need_ram)} of RAM "
-            f"({fmt_bytes(smallest.resident)} of weights plus {fmt_bytes(reserve)} reserved) "
-            f"and this host has {fmt_bytes(mem_total)}."
-        )
-    if disk_free < need_disk:
-        sentences.append(
-            f"The download needs {fmt_bytes(need_disk)} of free disk "
-            f"({fmt_bytes(smallest.download)} plus {fmt_bytes(margin)} left over) "
-            f"and this host has {fmt_bytes(disk_free)} free."
-        )
-    if mem_total >= need_ram and disk_free >= need_disk:
-        sentences.append("No official quant fits the configured limits.")
-    sentences.append("No model was loaded. The rest of the bot keeps running.")
-    return " ".join(sentences)
+def _refusal(quant: Quant, mem_total: int, disk_free: int, margin: int, reserve: int) -> str:
+    need_ram = quant.resident + reserve
+    need_disk = quant.download + margin
+    return (
+        "The AI model is not available on this host. "
+        f"{quant.name} needs {fmt_bytes(need_ram)} of RAM "
+        f"({fmt_bytes(quant.resident)} of weights with the engram left on disk, "
+        f"plus {fmt_bytes(reserve)} reserved) and this host has {fmt_bytes(mem_total)}. "
+        f"The download needs {fmt_bytes(need_disk)} of free disk "
+        f"({fmt_bytes(quant.download)} plus {fmt_bytes(margin)} left over) "
+        f"and this host has {fmt_bytes(disk_free)} free. "
+        "Nothing was downloaded. The rest of the bot keeps running."
+    )
 
 
 def choose_quant(
@@ -672,33 +701,27 @@ def choose_quant(
     reserve: int,
     forced: Optional[str] = None,
 ) -> Decision:
-    """Pick the largest official quant that fits. `reclaimable` is other GGUF bytes we may delete."""
-    fallback_from = None
-    candidates = list(QUANTS)
-    if forced:
-        chosen = quant_by_name(forced)
-        if chosen is None:
-            fallback_from = forced
-            print(f"[llm] LLM_QUANT={forced!r} is not an official quant; choosing automatically")
-        else:
-            index = QUANTS.index(chosen)
-            candidates = list(QUANTS[index:])
-    for quant in candidates:
-        if quant.resident + reserve > mem_total:
-            continue
-        remaining = max(0, quant.download - on_disk.get(quant.name, 0))
-        # A finished file can be loaded even if free space later dropped below the margin.
-        # The margin applies only to bytes that still have to be written.
-        if remaining > 0 and disk_free + reclaimable < remaining + margin:
-            continue
-        if forced and quant_by_name(forced) is not None and quant.name != quant_by_name(forced).name:
-            fallback_from = forced
-        return Decision(quant=quant, reason="", fallback_from=fallback_from)
-    return Decision(
-        quant=None,
-        reason=_refusal(mem_total, disk_free, margin, reserve),
-        fallback_from=fallback_from,
-    )
+    """Use the default quant, or LLM_QUANT when set. Never substitute a different quant."""
+    requested = (forced or "").strip() or DEFAULT_QUANT
+    quant = quant_by_name(requested)
+    if quant is None:
+        print(f"[llm] LLM_QUANT={requested!r} is not a known quant; nothing will be downloaded")
+        return Decision(
+            quant=None,
+            reason=(
+                f"LLM_QUANT={requested} is not a known Qwen4 quant. "
+                "Nothing was downloaded. The rest of the bot keeps running."
+            ),
+            fallback_from=requested,
+        )
+    remaining = max(0, quant.download - on_disk.get(quant.name, 0))
+    # A finished file can be loaded even if free space later dropped below the margin.
+    # The margin applies only to bytes that still have to be written.
+    ram_short = quant.resident + reserve > mem_total
+    disk_short = remaining > 0 and disk_free + reclaimable < remaining + margin
+    if ram_short or disk_short:
+        return Decision(quant=None, reason=_refusal(quant, mem_total, disk_free, margin, reserve))
+    return Decision(quant=quant, reason="")
 
 
 def prepare_model_files(directory: Path, decision: Decision) -> int:
@@ -896,6 +919,7 @@ def ensure_binary(directory: Path, *, http_get: Optional[Callable[..., Any]] = N
 
 def server_command(binary: Path, model: Path, port: int, threads: int, ctx: int, effort: str) -> List[str]:
     thinking = effort != "off"
+    iq = uses_iq_sampling(model)
     command = [
         str(binary),
         "-m",
@@ -915,8 +939,10 @@ def server_command(binary: Path, model: Path, port: int, threads: int, ctx: int,
         "--no-mmproj",
         "--offline",
         "--jinja",
+        "--load-mode",
+        "mmap",
         "--lazy-mode",
-        "auto",
+        "on",
         "--no-reasoning-preserve",
         "--reasoning",
         "on" if thinking else "off",
@@ -927,10 +953,13 @@ def server_command(binary: Path, model: Path, port: int, threads: int, ctx: int,
         "--top-k",
         "20",
         "--presence-penalty",
-        "0.0" if thinking else "1.5",
+        "1.5" if iq or not thinking else "0.0",
         "--alias",
         "qwen4",
     ]
+    if iq:
+        # Unsloth's sampling for IQ1 and IQ2. The server default min-p is 0.05.
+        command.extend(["--min-p", "0.01"])
     if thinking:
         command.extend(["--reasoning-effort", effort])
     return command
@@ -1141,7 +1170,7 @@ def _download_quant(directory: Path, quant: Quant, margin: int) -> None:
         for attempt in range(5):
             try:
                 download_verified(
-                    HF_REPO + shard.name,
+                    shard_url(quant, shard),
                     dest,
                     shard.size,
                     margin=margin,
@@ -1186,10 +1215,6 @@ def _boot() -> None:
             decision = _choose_with_per_quant_reclaim(
                 snapshot, directory, disk_margin(), ram_reserve(), os.getenv("LLM_QUANT", "").strip() or None
             )
-            if decision.fallback_from and decision.quant is not None:
-                print(
-                    f"[llm] {decision.fallback_from} does not fit; using {decision.quant.name}"
-                )
             if decision.quant is None:
                 freed = prepare_model_files(directory, decision)
                 if freed:
@@ -1228,38 +1253,28 @@ def _choose_with_per_quant_reclaim(
     reserve: int,
     forced: Optional[str],
 ) -> Decision:
-    on_disk = {quant.name: quant_bytes_on_disk(directory, quant) for quant in QUANTS}
-    managed = managed_gguf_bytes(directory)
-    reclaim_by_quant = {name: max(0, managed - size) for name, size in on_disk.items()}
-    # choose_quant adds one reclaimable number. Call it per candidate by passing that quant's reclaim.
-    fallback_from = None
-    candidates = list(QUANTS)
-    if forced:
-        chosen = quant_by_name(forced)
-        if chosen is None:
-            fallback_from = forced
-        else:
-            candidates = list(QUANTS[QUANTS.index(chosen) :])
-    for quant in candidates:
-        decision = choose_quant(
+    requested = (forced or "").strip() or DEFAULT_QUANT
+    quant = quant_by_name(requested)
+    if quant is None:
+        return choose_quant(
             mem_total=snapshot.mem_total,
             disk_free=snapshot.disk_free,
-            on_disk={quant.name: on_disk.get(quant.name, 0)},
-            reclaimable=reclaim_by_quant.get(quant.name, managed),
+            on_disk={},
+            reclaimable=0,
             margin=margin,
             reserve=reserve,
-            forced=quant.name,
+            forced=requested,
         )
-        if decision.quant is not None and decision.quant.name == quant.name:
-            if forced and quant_by_name(forced) is not None and quant.name != quant_by_name(forced).name:
-                fallback_from = forced
-            elif forced and quant_by_name(forced) is None:
-                fallback_from = forced
-            return Decision(quant=quant, reason="", fallback_from=fallback_from)
-    return Decision(
-        quant=None,
-        reason=_refusal(snapshot.mem_total, snapshot.disk_free, margin, reserve),
-        fallback_from=fallback_from or (forced if forced and quant_by_name(forced) is None else None),
+    on_disk_size = quant_bytes_on_disk(directory, quant)
+    managed = managed_gguf_bytes(directory)
+    return choose_quant(
+        mem_total=snapshot.mem_total,
+        disk_free=snapshot.disk_free,
+        on_disk={quant.name: on_disk_size},
+        reclaimable=max(0, managed - on_disk_size),
+        margin=margin,
+        reserve=reserve,
+        forced=quant.name,
     )
 
 

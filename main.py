@@ -151,33 +151,46 @@ async def send_message(message: Message, user_message: str, user="Nobody") -> No
             await _send_player_records_lookup(message, target, queried_player)
             return
 
-        # Typing stays up while the model and its web tools run, which is slow on CPU.
-        entered_typing = False
-        typing_cm = target.typing()
-        try:
-            await typing_cm.__aenter__()
-            entered_typing = True
-        except Exception as typing_error:
-            print(f"[DEBUG] typing indicator failed: {typing_error}")
+        # Typing starts only once get_response has decided to call the model.
+        # Ordinary chat, canned replies, and a failed call never leave it running.
+        stop_typing = asyncio.Event()
+        typing_future = None
+
+        def on_llm_start() -> None:
+            nonlocal typing_future
+
+            async def hold_typing() -> None:
+                try:
+                    async with target.typing():
+                        await stop_typing.wait()
+                except Exception as typing_error:
+                    print(f"[DEBUG] typing indicator failed: {typing_error}")
+
+            typing_future = asyncio.run_coroutine_threadsafe(hold_typing(), loop)
+
         try:
             response = await asyncio.to_thread(
-                get_response, user_message, user, status_notify
+                get_response, user_message, user, status_notify, on_llm_start
             )
+            if isinstance(response, PatternResult):
+                print("[PuddingBot]: " + response.content)
+                if response.png:
+                    await target.send(
+                        response.content,
+                        file=File(io.BytesIO(response.png), filename="wallall.png"),
+                    )
+                elif response.content:
+                    await target.send(response.content)
+            elif response:
+                print("[PuddingBot]: " + response)
+                await target.send(response)
         finally:
-            if entered_typing:
-                await typing_cm.__aexit__(None, None, None)
-        if isinstance(response, PatternResult):
-            print("[PuddingBot]: " + response.content)
-            if response.png:
-                await target.send(
-                    response.content,
-                    file=File(io.BytesIO(response.png), filename="wallall.png"),
-                )
-            elif response.content:
-                await target.send(response.content)
-        elif response:
-            print("[PuddingBot]: " + response)
-            await target.send(response)
+            stop_typing.set()
+            if typing_future is not None:
+                try:
+                    await asyncio.wrap_future(typing_future)
+                except Exception as typing_error:
+                    print(f"[DEBUG] typing indicator failed: {typing_error}")
     except Exception:
         traceback.print_exc()
 

@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Host check plus, when LLM_LIVE=1, llama-server --version and one web search.
 
-Does not download a Qwen4 GGUF. This machine may not have the RAM for any
-official quant, and the script must not fill the disk finding that out.
+Does not download a Qwen4 GGUF. It only prints whether UD-IQ2_XXS fits this
+host. The script must not fill the disk finding that out.
 """
 
 import os

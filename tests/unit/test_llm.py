@@ -1,5 +1,6 @@
 """Model selection, download checks, old-model cleanup, and the web tool loop."""
 
+import asyncio
 import json
 import re
 import subprocess
@@ -11,7 +12,7 @@ import requests
 
 import net_safety
 from chat import gpt, llm_host
-from chat.responses import clear_context
+from chat.responses import clear_context, get_response
 
 ROOT = Path(__file__).resolve().parents[2]
 GiB = 1024 ** 3
@@ -60,58 +61,64 @@ def _choose(**overrides):
 
 
 def test_catalog_shard_sizes_add_up():
+    default = llm_host.quant_by_name("UD-IQ2_XXS")
+    assert default is llm_host.QUANTS[0]
+    assert len(default.shards) == 2
+    assert "unsloth" in default.repo
+    assert default.shards[1].path.endswith("00002-of-00002.gguf")
     for quant in llm_host.QUANTS:
         assert sum(shard.size for shard in quant.shards) == quant.download
-        assert len(quant.shards) == 3
+        assert quant.resident < quant.download
+        assert llm_host.shard_url(quant, quant.shards[0]).startswith(quant.repo)
 
 
-def test_sixteen_gib_refuses_every_official_quant():
-    smallest = llm_host.quant_by_name("Q2_K")
-    assert smallest.resident + RESERVE > 16 * GiB
-    decision = _choose(mem_total=16 * GiB, disk_free=200 * GiB)
-    assert decision.quant is None
-    assert "Q2_K" in decision.reason
-    assert "No model was loaded" in decision.reason
+def test_default_quant_fits_sixteen_gib_and_refuses_twelve():
+    chosen = llm_host.quant_by_name(llm_host.DEFAULT_QUANT)
+    assert chosen.resident + RESERVE <= 16 * GiB
+    assert chosen.resident + RESERVE > 12 * GiB
+    fits = _choose(mem_total=16 * GiB, disk_free=200 * GiB)
+    assert fits.quant.name == "UD-IQ2_XXS"
+    # A much larger host still stays on the default. There is no upgrade ladder.
+    assert _choose(mem_total=64 * GiB, disk_free=80 * GiB).quant.name == "UD-IQ2_XXS"
+    refused = _choose(mem_total=12 * GiB, disk_free=200 * GiB)
+    assert refused.quant is None
+    assert "UD-IQ2_XXS" in refused.reason
+    assert "Nothing was downloaded" in refused.reason
+    tight_disk = _choose(mem_total=16 * GiB, disk_free=10 * GiB)
+    assert tight_disk.quant is None
+    assert "Nothing was downloaded" in tight_disk.reason
 
 
-def test_quant_follows_ram_and_disk():
-    q4 = llm_host.quant_by_name("Q4_K_M")
-    q8 = llm_host.quant_by_name("Q8_0")
-    assert q4.resident + RESERVE <= 24 * GiB
-    assert q8.resident + RESERVE > 24 * GiB
-    assert _choose(mem_total=24 * GiB, disk_free=40 * GiB).quant.name == "Q4_K_M"
-    assert _choose(mem_total=40 * GiB, disk_free=60 * GiB).quant.name == "Q8_0"
-    assert _choose(mem_total=24 * GiB, disk_free=10 * GiB).quant is None
-
-
-def test_forced_quant_falls_back_and_does_not_upgrade():
-    fallback = _choose(mem_total=24 * GiB, disk_free=40 * GiB, forced="Q8_0")
-    assert fallback.quant.name == "Q4_K_M"
-    assert fallback.fallback_from == "Q8_0"
+def test_forced_quant_does_not_fall_back_or_upgrade():
+    too_big = _choose(mem_total=16 * GiB, disk_free=200 * GiB, forced="Q8_0")
+    assert too_big.quant is None
+    assert "Q8_0" in too_big.reason
+    assert "UD-IQ2_XXS" not in too_big.reason
     pinned = _choose(mem_total=64 * GiB, disk_free=80 * GiB, forced="Q2_K")
     assert pinned.quant.name == "Q2_K"
+    hyphenated = _choose(mem_total=16 * GiB, disk_free=200 * GiB, forced="ud-iq2-xxs")
+    assert hyphenated.quant.name == "UD-IQ2_XXS"
     unknown = _choose(forced="not-a-quant")
-    assert unknown.quant.name == "Q8_0"
+    assert unknown.quant is None
     assert unknown.fallback_from == "not-a-quant"
+    assert "Nothing was downloaded" in unknown.reason
 
 
 def test_finished_download_does_not_need_spare_disk():
-    q2 = llm_host.quant_by_name("Q2_K")
-    decision = _choose(mem_total=24 * GiB, disk_free=0, on_disk={"Q2_K": q2.download})
-    assert decision.quant.name == "Q2_K"
+    ud = llm_host.quant_by_name("UD-IQ2_XXS")
+    decision = _choose(mem_total=16 * GiB, disk_free=0, on_disk={"UD-IQ2_XXS": ud.download})
+    assert decision.quant.name == "UD-IQ2_XXS"
 
 
 def test_other_quant_files_count_as_reclaimable_space():
-    q2 = llm_host.quant_by_name("Q2_K")
-    # 20 GiB fits Q2 and not Q4. 2 GiB free plus 30 GiB of other files covers the download.
+    ud = llm_host.quant_by_name("UD-IQ2_XXS")
     decision = _choose(
-        mem_total=20 * GiB,
-        disk_free=2 * GiB,
-        on_disk={"Q2_K": 0},
-        reclaimable=30 * GiB,
+        mem_total=16 * GiB,
+        disk_free=MARGIN,
+        on_disk={"UD-IQ2_XXS": 0},
+        reclaimable=ud.download,
     )
-    assert q2.resident + RESERVE <= 20 * GiB
-    assert decision.quant.name == "Q2_K"
+    assert decision.quant.name == "UD-IQ2_XXS"
 
 
 def test_prepare_deletes_other_quants_and_keeps_state(tmp_path):
@@ -119,8 +126,12 @@ def test_prepare_deletes_other_quants_and_keeps_state(tmp_path):
     q2 = llm_host.quant_by_name("Q2_K")
     other = tmp_path / q4.shards[0].name
     other.write_bytes(b"old-quant")
+    partial = tmp_path / (q4.shards[1].name + ".partial")
+    partial.write_bytes(b"partial")
     kept = tmp_path / q2.shards[0].name
     kept.write_bytes(b"keep-me")
+    kept_partial = tmp_path / (q2.shards[0].name + ".partial")
+    kept_partial.write_bytes(b"resume")
     notes = tmp_path / "notes.txt"
     notes.write_text("leave this")
     state = tmp_path / "random_image_state.json"
@@ -128,12 +139,15 @@ def test_prepare_deletes_other_quants_and_keeps_state(tmp_path):
     decision = llm_host.Decision(quant=q2, reason="")
     llm_host.prepare_model_files(tmp_path, decision)
     assert not other.exists()
+    assert not partial.exists()
     assert kept.read_bytes() == b"keep-me"
+    assert kept_partial.read_bytes() == b"resume"
     assert notes.read_text() == "leave this"
     assert state.read_text() == "{}"
 
     llm_host.prepare_model_files(tmp_path, llm_host.Decision(quant=None, reason="no"))
     assert not kept.exists()
+    assert not kept_partial.exists()
     assert state.read_text() == "{}"
 
 
@@ -300,10 +314,22 @@ def test_server_command_keeps_thinking_off_on_cpu():
     assert command[command.index("--reasoning") + 1] == "off"
     assert "--reasoning-effort" not in command
     assert command[command.index("-ngl") + 1] == "0"
-    assert "--lazy-mode" in command
+    assert command[command.index("--lazy-mode") + 1] == "on"
+    assert command[command.index("--load-mode") + 1] == "mmap"
+    assert "--mlock" not in command
+    assert "--min-p" not in command
     thinking = llm_host.server_command(Path("llama-server"), Path("model.gguf"), 18080, 4, 4096, "low")
     assert thinking[thinking.index("--reasoning") + 1] == "on"
     assert thinking[thinking.index("--reasoning-effort") + 1] == "low"
+    assert thinking[thinking.index("--presence-penalty") + 1] == "0.0"
+
+    iq_model = Path("Qwen4-35B-A3B-UD-IQ2_XXS-00001-of-00002.gguf")
+    iq = llm_host.server_command(Path("llama-server"), iq_model, 18080, 4, 4096, "off")
+    assert iq[iq.index("--min-p") + 1] == "0.01"
+    assert iq[iq.index("--presence-penalty") + 1] == "1.5"
+    iq_thinking = llm_host.server_command(Path("llama-server"), iq_model, 18080, 4, 4096, "low")
+    assert iq_thinking[iq_thinking.index("--min-p") + 1] == "0.01"
+    assert iq_thinking[iq_thinking.index("--presence-penalty") + 1] == "1.5"
 
 
 def test_chat_payload_disables_thinking_and_offers_tools():
@@ -639,3 +665,105 @@ def test_second_chat_waits_instead_of_overlapping():
         release.set()
         thread.join(5)
     assert "still answering" in reply
+
+
+def test_ordinary_chat_does_not_call_the_model(monkeypatch):
+    def boom(*args, **kwargs):
+        raise AssertionError("the model should stay idle")
+
+    monkeypatch.setattr(gpt, "chat_with_gpt", boom)
+    assert get_response("hello", user="1", on_llm_start=boom) is None
+    assert get_response("roll dice", user="1", on_llm_start=boom) in {str(n) for n in range(1, 7)}
+
+
+def test_mention_starts_typing_only_for_a_real_model_call(monkeypatch):
+    order = []
+
+    def chat(messages, status_notify=None):
+        order.append("chat")
+        return "hi"
+
+    monkeypatch.setattr(gpt, "chat_with_gpt", chat)
+
+    def start():
+        order.append("typing")
+
+    blocked = get_response(
+        "<@1210325027023753307> hi",
+        user="1118731833262231714",
+        on_llm_start=start,
+    )
+    assert "blocked" in blocked.lower()
+    assert order == []
+
+    cleared = get_response("<@1210325027023753307> clear context", user="9", on_llm_start=start)
+    assert cleared.startswith("Context cleared")
+    assert order == []
+
+    text = get_response("<@1210325027023753307> hello", user="9", on_llm_start=start)
+    assert text == "hi"
+    assert order == ["typing", "chat"]
+
+
+def test_send_message_types_only_while_the_model_runs(monkeypatch):
+    monkeypatch.setenv("DISCORD_TOKEN", "unit-test-token")
+    import main
+
+    events = []
+    release = threading.Event()
+
+    class Typing:
+        async def __aenter__(self):
+            events.append("enter")
+            return self
+
+        async def __aexit__(self, *args):
+            events.append("exit")
+
+    class Target:
+        def typing(self):
+            events.append("typing")
+            return Typing()
+
+        async def send(self, content, **kwargs):
+            events.append(("send", content))
+
+    class Message:
+        def __init__(self):
+            self.author = Target()
+            self.channel = self.author
+
+    def fake_get(user_input, user="Nobody", status_notify=None, on_llm_start=None):
+        events.append(("get", user_input))
+        if user_input == "mention":
+            on_llm_start()
+            assert release.wait(2)
+            return "answer"
+        if user_input == "explode":
+            on_llm_start()
+            raise RuntimeError("model failed")
+        return None
+
+    monkeypatch.setattr(main, "get_response", fake_get)
+
+    async def run():
+        await main.send_message(Message(), "hello", user="1")
+        task = asyncio.create_task(main.send_message(Message(), "mention", user="1"))
+        for _ in range(50):
+            if "enter" in events:
+                break
+            await asyncio.sleep(0.02)
+        assert "enter" in events
+        assert ("send", "answer") not in events
+        release.set()
+        await task
+        await main.send_message(Message(), "explode", user="1")
+
+    asyncio.run(run())
+    assert events[0] == ("get", "hello")
+    assert "typing" not in events[:2]
+    assert events.index("enter") < events.index(("send", "answer"))
+    assert events.index(("send", "answer")) < events.index("exit")
+    assert events[-1] == "exit"
+    assert ("send", "answer") in events
+    assert events.count("enter") == 2

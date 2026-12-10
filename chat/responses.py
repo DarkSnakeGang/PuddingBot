@@ -342,7 +342,7 @@ def _user_history(user: str) -> list:
             _history_locks.pop(old_user, None)
         return history
 
-def get_response(user_input: str, user="Nobody", status_notify=None) -> str:
+def get_response(user_input: str, user="Nobody", status_notify=None, on_llm_start=None) -> str:
     blocked_users = {"1118731833262231714"}
     global context
     user = str(user)
@@ -401,6 +401,8 @@ def get_response(user_input: str, user="Nobody", status_notify=None) -> str:
             history.append({"role": "user", "content": user_message})
             messages = context + history
 
+            if on_llm_start is not None:
+                on_llm_start()
             gpt_res = gpt.chat_with_gpt(messages, status_notify=status_notify)
             print(f"[AI RESPONSE] Generated: {gpt_res}")
 
