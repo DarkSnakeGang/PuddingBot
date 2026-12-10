@@ -4,6 +4,8 @@ emoji_map.json
 repo_watch_state.json
 wr_watch_state.json
 random_image_state.json
+llm_models/
+llm_runtime/
 __pycache__/
 *.py[cod]
 *$py.class

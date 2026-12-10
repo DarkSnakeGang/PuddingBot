@@ -1,21 +1,17 @@
 import asyncio
 import os
-import re
 import subprocess
 import sys
 import tempfile
-from typing import Awaitable, Callable, Optional, Set
+from typing import Awaitable, Callable, Optional
 
 import discord
-import requests
 from discord import app_commands
 from discord.ext import commands, tasks
 
 RESTART_EXIT_CODE = 42
 GIT_BRANCH = os.getenv("GIT_BRANCH", "main")
 APP_DIR = os.getenv("APP_DIR", "/app")
-OLLAMA_HOST = os.getenv("OLLAMA_HOST", "http://localhost:11434")
-DEFAULT_OLLAMA_MODEL = "qwen3:0.6b"
 AUTO_UPDATE_ENABLED = os.getenv("AUTO_UPDATE_ENABLED", "1").strip().lower() not in (
     "0",
     "false",
@@ -56,72 +52,6 @@ async def _run_command_async(args: list[str], timeout: int) -> subprocess.Comple
     return await asyncio.to_thread(_run_command, args, timeout)
 
 
-def _desired_ollama_model(gpt_source: str) -> str:
-    """Env wins, else the default in the incoming chat/gpt.py source."""
-    env_model = os.getenv("OLLAMA_MODEL")
-    if env_model:
-        return env_model.strip().strip('"').strip("'")
-
-    try:
-        text = gpt_source
-        match = re.search(
-            r'OLLAMA_MODEL\s*=\s*os\.getenv\(\s*["\']OLLAMA_MODEL["\']\s*,\s*["\']([^"\']+)["\']\s*\)',
-            text,
-        )
-        if match:
-            return match.group(1)
-    except Exception as e:
-        print(f"Could not parse OLLAMA_MODEL from chat/gpt.py: {e}")
-
-    return DEFAULT_OLLAMA_MODEL
-
-
-def _installed_ollama_models() -> Set[str]:
-    names: Set[str] = set()
-    try:
-        response = requests.get(f"{OLLAMA_HOST}/api/tags", timeout=15)
-        response.raise_for_status()
-        for model in response.json().get("models", []):
-            name = model.get("name") or ""
-            if name:
-                names.add(name)
-                names.add(name.split(":")[0])
-                if ":" in name:
-                    names.add(name.rsplit(":", 1)[0] + ":" + name.rsplit(":", 1)[1].split("-")[0])
-    except Exception as e:
-        print(f"Could not list Ollama models via API: {e}")
-    return names
-
-
-def _model_is_installed(model: str, installed: Set[str]) -> bool:
-    if model in installed:
-        return True
-    for name in installed:
-        if name == model or name.startswith(model + "-") or name.startswith(model + ":"):
-            return True
-    return False
-
-
-async def _ensure_ollama_model(model: str, set_status: StatusCallback) -> tuple[bool, str]:
-    """Pull the model if missing. Returns (ok, status_note)."""
-    installed = await asyncio.to_thread(_installed_ollama_models)
-    if _model_is_installed(model, installed):
-        return True, f"Ollama model `{model}` already installed"
-
-    await set_status(
-        f"Updating…\n"
-        f"- Dependencies installed\n"
-        f"- Pulling Ollama model `{model}` (this can take several minutes)…"
-    )
-
-    pull = await _run_command_async(["ollama", "pull", model], timeout=1800)
-    if pull.returncode != 0:
-        error_output = (pull.stderr or pull.stdout or "Unknown error").strip()
-        return False, f"Ollama pull failed for `{model}`:\n```\n{error_output[:1200]}\n```"
-
-    return True, f"Ollama model `{model}` downloaded"
-
-
 async def _log_status(text: str) -> None:
     print(f"[auto-update] {text.replace(chr(10), ' | ')}")
 
@@ -138,7 +68,7 @@ async def _git_full(ref: str = "HEAD") -> str:
 
 async def _apply_repo_update(set_status: StatusCallback) -> tuple[bool, bool, str]:
     """
-    Fetch, install the incoming deps + Ollama model, then hard-reset to origin/branch.
+    Fetch, install the incoming deps, then hard-reset to origin/branch.
 
     Returns (success, should_restart, message).
     Caller restarts the process when should_restart is True.
@@ -177,7 +107,7 @@ async def _apply_repo_update(set_status: StatusCallback) -> tuple[bool, bool, st
         requirements_path = handle.name
     try:
         pip_result = await _run_command_async(
-            [sys.executable, "-m", "pip", "install", "-r", requirements_path],
+            [sys.executable, "-m", "pip", "install", "--no-cache-dir", "-r", requirements_path],
             timeout=300,
         )
     finally:
@@ -188,15 +118,6 @@ async def _apply_repo_update(set_status: StatusCallback) -> tuple[bool, bool, st
             "Dependency install failed; code was not changed "
             "(bot was not restarted):\n"
             f"```\n{error_output[:1500]}\n```"
-        )
-
-    gpt_source = await _run_command_async(["git", "show", f"{remote_ref}:chat/gpt.py"], 30)
-    model = _desired_ollama_model(gpt_source.stdout if gpt_source.returncode == 0 else "")
-    ollama_ok, ollama_note = await _ensure_ollama_model(model, set_status)
-    if not ollama_ok:
-        return False, False, (
-            f"Ollama model sync failed; code was not changed "
-            f"(bot was not restarted):\n{ollama_note}"
         )
 
     await set_status(
@@ -230,6 +151,10 @@ async def _apply_repo_update(set_status: StatusCallback) -> tuple[bool, bool, st
             "wr_watch_state.json",
             "-e",
             "random_image_state.json",
+            "-e",
+            "llm_models",
+            "-e",
+            "llm_runtime",
         ],
         timeout=60,
     )
@@ -243,8 +168,7 @@ async def _apply_repo_update(set_status: StatusCallback) -> tuple[bool, bool, st
         f"Update complete.\n"
         f"- `{before_hash}` → `{after_hash}`\n"
         f"- {reset_line or 'Working tree matches origin/' + GIT_BRANCH}\n"
-        f"- Dependencies installed\n"
-        f"- {ollama_note}\n\n"
+        f"- Dependencies installed\n\n"
         f"Restarting bot now — I will be back in a few seconds."
     )
     return True, True, message

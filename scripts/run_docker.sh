@@ -26,7 +26,7 @@ docker build -t puddingbot .
 echo "Stopping and removing existing container..."
 docker rm -f puddingbot-container 2>/dev/null || true
 
-echo "Running PuddingBot with persistent Ollama models and .env..."
+echo "Running PuddingBot with persistent model files and .env..."
 docker run -d \
   --name puddingbot-container \
   --restart unless-stopped \

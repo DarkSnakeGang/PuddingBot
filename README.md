@@ -1,11 +1,11 @@
-# PuddingBot with Ollama Integration
+# PuddingBot
 
-PuddingBot is a Discord bot designed for the Google Snake gaming community, now featuring local AI processing using Ollama instead of external APIs.
+PuddingBot is a Discord bot designed for the Google Snake gaming community. Chat replies run locally on CPU with the official Qwen4 model through llama.cpp.
 
 ## Features
 
 - **Discord Integration**: Full Discord bot functionality with message handling
-- **Local AI Processing**: Uses Ollama for AI responses (no external API dependencies)
+- **Local AI**: Official Qwen4 on CPU via llama.cpp. The model downloads in the background on first run and the bot stays online while that happens.
 - **Google Snake Expertise**: Extensive knowledge about Google Snake mechanics, speedrunning, and community
 - **Wall Pattern Solver**: Advanced algorithm to solve wall patterns in Google Snake
 - **GIF Responses**: KLIPY API integration for animated responses
@@ -40,7 +40,7 @@ PuddingBot is a Discord bot designed for the Google Snake gaming community, now 
      --env-file .env -v ollama_models:/root/.ollama \
      -v "$(pwd)/.env:/app/.env:ro" puddingbot
    ```
-   The `ollama_models` volume keeps the downloaded model across rebuilds.
+   The `ollama_models` volume keeps the GGUF weights across rebuilds. It is the same mount the old Ollama files used.
    `.env` is excluded from the image (`.dockerignore`) and mounted at runtime.
 
 3. **Check logs**:
@@ -52,9 +52,9 @@ PuddingBot is a Discord bot designed for the Google Snake gaming community, now 
 
 The Docker container includes:
 - **Ubuntu 22.04** base image
-- **Ollama** for local AI processing
 - **Python 3** with all required dependencies
-- **qwen3:0.6b** model (automatically downloaded on start; override with `OLLAMA_MODEL`)
+- A **llama.cpp CPU build** downloaded on first start into the model volume (no extra pip packages)
+- **Qwen4-35B-A3B**, the official checkpoint. The quant (Q8_0, Q4_K_M, or Q2_K) is chosen from free RAM and disk. If none fits, nothing is downloaded and chat says so.
 
 ## Configuration
 
@@ -63,7 +63,13 @@ Optional `.env` settings (defaults in parentheses):
 | Variable | Purpose |
 | --- | --- |
 | `POI_CHANNEL_ID` | Channel where only poi emoji are allowed |
-| `OLLAMA_MODEL` | Chat model (`qwen3:0.6b`) |
+| `LLM_QUANT` | `auto`, or `Q8_0` / `Q4_K_M` / `Q2_K` |
+| `LLM_MODEL_DIR` | GGUF directory (`/root/.ollama/gguf` when that volume is writable) |
+| `LLM_MODEL_PATH` | Use this file and skip the download |
+| `LLM_CONTEXT` | Context length (`4096`) |
+| `LLM_THREADS` | CPU threads (all cores) |
+| `LLM_REASONING_EFFORT` | `off` by default, so replies do not spend a long time thinking |
+| `SEARCH_API_URL` / `SEARCH_API_KEY` | Optional search backend. Unset uses DuckDuckGo and needs no key |
 | `WALL_SOLVE_SECONDS` | Hard time cap for one wall solve (`180`) |
 | `WALL_MAX_SOLVES` | Concurrent wall solves before replying "busy" (`2`) |
 | `AUTO_UPDATE_ENABLED` / `AUTO_UPDATE_MINUTES` | Poll GitHub and self-update (`1` / `30`) |
@@ -73,10 +79,7 @@ Optional `.env` settings (defaults in parentheses):
 
 ## AI Integration
 
-The bot now uses Ollama for AI responses instead of external APIs:
-- **Model**: qwen3:0.6b (fastest current tools-capable Qwen3; thinking disabled for latency)
-- **Local Processing**: All AI responses are generated locally
-- **No External Dependencies**: No need for OpenAI API keys or external services
+Chat runs on llama.cpp (`llama-server`, CPU only) with the official Qwen4-35B-A3B GGUF from ggml-org. Thinking is off by default. The model can call `web_search` and `fetch_page`. Search tries DuckDuckGo, then DuckDuckGo instant answers, then Bing's public RSS if those are empty. `SEARCH_API_URL` (and optional `SEARCH_API_KEY`) replaces that. Pages are fetched with the existing public-URL checks (no private or metadata addresses). Replies that used the web include the source links. While a tool runs, Discord shows typing and a short "Searching the web..." or "Opening a page..." message.
 
 ## Commands
 
@@ -94,7 +97,7 @@ The bot now uses Ollama for AI responses instead of external APIs:
 /
   main.py, start.sh, Dockerfile, requirements.txt
   data_management.py, github_cache_fetcher.py
-  chat/          Message replies and Ollama AI
+  chat/          Message replies and the local Qwen4 server
   cogs/          Discord slash/context command extensions
   wall/          Wall All solver, renderer, Discord stream updates
   native/        C Warnsdorff DFS extension (warnsdorff_c)
@@ -109,10 +112,10 @@ Wall All path search uses the native C DFS when `warnsdorff_c` is installed
 
 ## Troubleshooting
 
-1. **Ollama not starting**: Check Docker logs for Ollama startup issues
-2. **Model not found**: The build process should automatically download the model
+1. **Model still downloading**: Discord comes up immediately. Chat replies say the model is warming up until the download finishes. Progress is in the container logs (`[llm]`).
+2. **Not enough RAM or disk**: The smallest official quant needs about 18 GiB of RAM and about 29 GiB free (26 GiB download plus 3 GiB left over). If the host is smaller, nothing is downloaded and chat explains why.
 3. **Discord connection issues**: Verify your Discord token is correct
-4. **Memory issues**: The qwen3:0.6b model needs roughly ~1GB RAM
+4. **Old Ollama files**: On startup the bot deletes Ollama blobs and related caches, then logs how many bytes that freed. Bot state files are left alone.
 
 ## Development
 
@@ -122,14 +125,14 @@ pip install pytest
 python3 -m pytest tests/unit
 ```
 
-Live smoke tests (need network; the Ollama one needs a running Ollama):
+Live check (does not download the GGUF). `LLM_LIVE=1` runs `llama-server --version` and one DuckDuckGo search:
 ```bash
 python3 tests/test_fastsnakestats.py
-python3 tests/test_ollama.py
+LLM_LIVE=1 python3 tests/test_llm_live.py
 ```
 
 ## Notes
 
-- The bot will automatically start Ollama and wait for it to be ready before starting the Discord bot
-- AI responses are generated locally; the bot adds live web search results to each prompt
+- Discord starts immediately. The model downloads once, in the background, and survives self-update because it lives on the `/root/.ollama` volume.
+- Web search runs only when the model calls a tool.
 - The container includes proper error handling and graceful shutdown

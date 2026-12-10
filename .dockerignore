@@ -5,6 +5,8 @@ api_key
 emoji_map.json
 *_state.json
 *_state.json.*
+llm_models/
+llm_runtime/
 
 # Git
 .git

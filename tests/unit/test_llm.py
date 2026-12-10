@@ -1,0 +1,641 @@
+"""Model selection, download checks, old-model cleanup, and the web tool loop."""
+
+import json
+import re
+import subprocess
+import threading
+from pathlib import Path
+
+import pytest
+import requests
+
+import net_safety
+from chat import gpt, llm_host
+from chat.responses import clear_context
+
+ROOT = Path(__file__).resolve().parents[2]
+GiB = 1024 ** 3
+RESERVE = llm_host.DEFAULT_RAM_RESERVE
+MARGIN = llm_host.DEFAULT_DISK_MARGIN
+
+
+class _Body:
+    def __init__(self, status, payload, headers=None):
+        self.status_code = status
+        self.headers = headers or {}
+        self._payload = payload
+        self.text = payload.decode() if isinstance(payload, bytes) else str(payload)
+
+    def raise_for_status(self):
+        if self.status_code >= 400:
+            raise requests.HTTPError(response=self)
+
+    def iter_content(self, chunk_size):
+        data = self._payload if isinstance(self._payload, bytes) else b""
+        for start in range(0, len(data), chunk_size):
+            yield data[start : start + chunk_size]
+
+    def close(self):
+        return None
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return False
+
+
+def _choose(**overrides):
+    args = dict(
+        mem_total=64 * GiB,
+        disk_free=80 * GiB,
+        on_disk={},
+        reclaimable=0,
+        margin=MARGIN,
+        reserve=RESERVE,
+        forced=None,
+    )
+    args.update(overrides)
+    return llm_host.choose_quant(**args)
+
+
+def test_catalog_shard_sizes_add_up():
+    for quant in llm_host.QUANTS:
+        assert sum(shard.size for shard in quant.shards) == quant.download
+        assert len(quant.shards) == 3
+
+
+def test_sixteen_gib_refuses_every_official_quant():
+    smallest = llm_host.quant_by_name("Q2_K")
+    assert smallest.resident + RESERVE > 16 * GiB
+    decision = _choose(mem_total=16 * GiB, disk_free=200 * GiB)
+    assert decision.quant is None
+    assert "Q2_K" in decision.reason
+    assert "No model was loaded" in decision.reason
+
+
+def test_quant_follows_ram_and_disk():
+    q4 = llm_host.quant_by_name("Q4_K_M")
+    q8 = llm_host.quant_by_name("Q8_0")
+    assert q4.resident + RESERVE <= 24 * GiB
+    assert q8.resident + RESERVE > 24 * GiB
+    assert _choose(mem_total=24 * GiB, disk_free=40 * GiB).quant.name == "Q4_K_M"
+    assert _choose(mem_total=40 * GiB, disk_free=60 * GiB).quant.name == "Q8_0"
+    assert _choose(mem_total=24 * GiB, disk_free=10 * GiB).quant is None
+
+
+def test_forced_quant_falls_back_and_does_not_upgrade():
+    fallback = _choose(mem_total=24 * GiB, disk_free=40 * GiB, forced="Q8_0")
+    assert fallback.quant.name == "Q4_K_M"
+    assert fallback.fallback_from == "Q8_0"
+    pinned = _choose(mem_total=64 * GiB, disk_free=80 * GiB, forced="Q2_K")
+    assert pinned.quant.name == "Q2_K"
+    unknown = _choose(forced="not-a-quant")
+    assert unknown.quant.name == "Q8_0"
+    assert unknown.fallback_from == "not-a-quant"
+
+
+def test_finished_download_does_not_need_spare_disk():
+    q2 = llm_host.quant_by_name("Q2_K")
+    decision = _choose(mem_total=24 * GiB, disk_free=0, on_disk={"Q2_K": q2.download})
+    assert decision.quant.name == "Q2_K"
+
+
+def test_other_quant_files_count_as_reclaimable_space():
+    q2 = llm_host.quant_by_name("Q2_K")
+    # 20 GiB fits Q2 and not Q4. 2 GiB free plus 30 GiB of other files covers the download.
+    decision = _choose(
+        mem_total=20 * GiB,
+        disk_free=2 * GiB,
+        on_disk={"Q2_K": 0},
+        reclaimable=30 * GiB,
+    )
+    assert q2.resident + RESERVE <= 20 * GiB
+    assert decision.quant.name == "Q2_K"
+
+
+def test_prepare_deletes_other_quants_and_keeps_state(tmp_path):
+    q4 = llm_host.quant_by_name("Q4_K_M")
+    q2 = llm_host.quant_by_name("Q2_K")
+    other = tmp_path / q4.shards[0].name
+    other.write_bytes(b"old-quant")
+    kept = tmp_path / q2.shards[0].name
+    kept.write_bytes(b"keep-me")
+    notes = tmp_path / "notes.txt"
+    notes.write_text("leave this")
+    state = tmp_path / "random_image_state.json"
+    state.write_text("{}")
+    decision = llm_host.Decision(quant=q2, reason="")
+    llm_host.prepare_model_files(tmp_path, decision)
+    assert not other.exists()
+    assert kept.read_bytes() == b"keep-me"
+    assert notes.read_text() == "leave this"
+    assert state.read_text() == "{}"
+
+    llm_host.prepare_model_files(tmp_path, llm_host.Decision(quant=None, reason="no"))
+    assert not kept.exists()
+    assert state.read_text() == "{}"
+
+
+def test_download_resumes_checks_size_and_stops_when_disk_is_short(tmp_path):
+    dest = tmp_path / "weights.gguf"
+    partial = Path(str(dest) + ".partial")
+    partial.write_bytes(b"abc")
+    seen = {}
+
+    def resume(url, headers, timeout):
+        seen["range"] = headers.get("Range")
+        return _Body(206, b"def")
+
+    llm_host.download_verified(
+        "http://example.test/weights",
+        dest,
+        6,
+        disk_free=lambda: 10**9,
+        http_get=resume,
+    )
+    assert seen["range"] == "bytes=3-"
+    assert dest.read_bytes() == b"abcdef"
+    assert not partial.exists()
+
+    dest.unlink()
+    partial.write_bytes(b"zzz")
+
+    def ignored_range(url, headers, timeout):
+        return _Body(200, b"abcdef")
+
+    llm_host.download_verified(
+        "http://example.test/weights",
+        dest,
+        6,
+        disk_free=lambda: 10**9,
+        http_get=ignored_range,
+    )
+    assert dest.read_bytes() == b"abcdef"
+
+    def short(url, headers, timeout):
+        return _Body(200, b"ab")
+
+    with pytest.raises(llm_host.DownloadError) as mismatch:
+        llm_host.download_verified(
+            "http://example.test/weights",
+            dest,
+            4,
+            disk_free=lambda: 10**9,
+            http_get=short,
+        )
+    assert mismatch.value.retryable is False
+    assert not dest.exists()
+    assert not Path(str(dest) + ".partial").exists()
+
+    def should_not_run(url, headers, timeout):
+        raise AssertionError("download started without room")
+
+    with pytest.raises(llm_host.DownloadError):
+        llm_host.download_verified(
+            "http://example.test/weights",
+            dest,
+            100,
+            margin=50,
+            disk_free=lambda: 10,
+            http_get=should_not_run,
+        )
+    assert not dest.exists()
+    assert not Path(str(dest) + ".partial").exists()
+
+    calls = {"n": 0}
+
+    def shrink(_=None):
+        calls["n"] += 1
+        return 1000 if calls["n"] == 1 else 0
+
+    with pytest.raises(llm_host.DownloadError):
+        llm_host.download_verified(
+            "http://example.test/weights",
+            dest,
+            11,
+            disk_free=shrink,
+            http_get=lambda url, headers, timeout: _Body(200, b"hello world"),
+        )
+    assert not dest.exists()
+    assert not Path(str(dest) + ".partial").exists()
+
+    partial.write_bytes(b"abc")
+
+    def timed_out(url, headers, timeout):
+        raise requests.Timeout("slow")
+
+    with pytest.raises(llm_host.DownloadError) as dropped:
+        llm_host.download_verified(
+            "http://example.test/weights",
+            dest,
+            6,
+            disk_free=lambda: 10**9,
+            http_get=timed_out,
+        )
+    assert dropped.value.retryable is True
+    assert partial.read_bytes() == b"abc"
+
+
+def test_purge_removes_old_llm_files_and_leaves_bot_state(tmp_path):
+    models = tmp_path / "ollama" / "models"
+    models.mkdir(parents=True)
+    (models / "blob").write_bytes(b"x" * 100)
+    (models / "random_image_state.json").write_text("keep")
+    state = tmp_path / "random_image_state.json"
+    state.write_text("{}")
+    pip_cache = tmp_path / "pip"
+    pip_cache.mkdir()
+    (pip_cache / "ollama-0.1.whl").write_bytes(b"old")
+    (pip_cache / "discord.py-2.3.2-py3-none-any.whl").write_bytes(b"keep")
+    (pip_cache / "random_image_state.json").write_text("keep")
+
+    freed = llm_host.purge_old_llm([models], pip_cache=pip_cache)
+    assert freed >= 100
+    assert not (models / "blob").exists()
+    assert (models / "random_image_state.json").read_text() == "keep"
+    assert state.read_text() == "{}"
+    assert not (pip_cache / "ollama-0.1.whl").exists()
+    assert (pip_cache / "discord.py-2.3.2-py3-none-any.whl").read_bytes() == b"keep"
+    assert (pip_cache / "random_image_state.json").read_text() == "keep"
+    assert llm_host.delete_path(Path("/root")) == 0
+    assert llm_host.delete_path(Path("/tmp")) == 0
+
+
+def test_ollama_stub_satisfies_the_old_startup_loop(tmp_path):
+    binary = tmp_path / "bin" / "ollama"
+    binary.parent.mkdir()
+    binary.write_text("#!/bin/sh\necho real\n", encoding="utf-8")
+    binary.chmod(0o755)
+    state = binary.parent / "random_image_state.json"
+    state.write_text("{}")
+    assert llm_host.retire_ollama(binary, kill=False)
+    listed = subprocess.check_output(
+        [str(binary), "list"],
+        text=True,
+        env={"OLLAMA_MODEL": "custom:1", "PATH": "/usr/bin"},
+    )
+    assert "qwen3:0.6b" in listed
+    assert "custom:1" in listed
+    pulled = subprocess.run([str(binary), "pull", "qwen3:0.6b"], check=False)
+    assert pulled.returncode == 0
+    assert state.read_text() == "{}"
+    assert llm_host.retire_ollama(binary, kill=False)
+
+
+def test_existing_binary_is_reused(tmp_path):
+    binary = tmp_path / "llama-server"
+    binary.write_text("#!/bin/sh\necho 1.1.1-dev\n", encoding="utf-8")
+    binary.chmod(0o755)
+
+    def boom(*args, **kwargs):
+        raise AssertionError("runtime download is not needed")
+
+    assert llm_host.ensure_binary(tmp_path, http_get=boom) == binary
+
+
+def test_server_command_keeps_thinking_off_on_cpu():
+    command = llm_host.server_command(Path("llama-server"), Path("model.gguf"), 18080, 4, 4096, "off")
+    assert command[command.index("--host") + 1] == "127.0.0.1"
+    assert command[command.index("--reasoning") + 1] == "off"
+    assert "--reasoning-effort" not in command
+    assert command[command.index("-ngl") + 1] == "0"
+    assert "--lazy-mode" in command
+    thinking = llm_host.server_command(Path("llama-server"), Path("model.gguf"), 18080, 4, 4096, "low")
+    assert thinking[thinking.index("--reasoning") + 1] == "on"
+    assert thinking[thinking.index("--reasoning-effort") + 1] == "low"
+
+
+def test_chat_payload_disables_thinking_and_offers_tools():
+    payload = llm_host.build_chat_payload(
+        [{"role": "user", "content": "hi"}],
+        gpt.TOOLS,
+        "off",
+        512,
+    )
+    assert payload["chat_template_kwargs"] == {"reasoning_effort": "off", "enable_thinking": False}
+    assert payload["temperature"] == 0.7
+    names = [tool["function"]["name"] for tool in payload["tools"]]
+    assert names == ["web_search", "fetch_page"]
+
+
+def test_http_400_retries_without_template_kwargs(monkeypatch):
+    llm_host.set_status("ready", "test")
+    calls = []
+
+    class _Response:
+        def __init__(self, code, body):
+            self.status_code = code
+            self.text = body if isinstance(body, str) else ""
+            self._body = body
+
+        def json(self):
+            return self._body
+
+    def post(url, json=None, timeout=None):
+        calls.append(json)
+        if len(calls) == 1:
+            return _Response(400, "chat_template_kwargs rejected")
+        return _Response(200, {"choices": [{"message": {"role": "assistant", "content": "ok"}}]})
+
+    monkeypatch.setattr(llm_host.requests, "post", post)
+    message = llm_host.chat_completion([{"role": "user", "content": "hi"}], tools=None, timeout=5)
+    assert message["content"] == "ok"
+    assert "chat_template_kwargs" in calls[0]
+    assert "chat_template_kwargs" not in calls[1]
+
+
+def test_import_does_not_boot():
+    assert llm_host._started is False
+
+
+def test_legacy_updater_still_sees_qwen3():
+    text = (ROOT / "chat" / "gpt.py").read_text(encoding="utf-8")
+    match = re.search(
+        r'OLLAMA_MODEL\s*=\s*os\.getenv\(\s*["\']OLLAMA_MODEL["\']\s*,\s*["\']([^"\']+)["\']\s*\)',
+        text,
+    )
+    assert match.group(1) == "qwen3:0.6b"
+    assert gpt.legacy_ollama_model_name() == "qwen3:0.6b"
+
+
+def test_startup_does_not_pull_ollama():
+    start = (ROOT / "start.sh").read_text(encoding="utf-8")
+    admin = (ROOT / "cogs" / "admin.py").read_text(encoding="utf-8")
+    assert "ollama pull" not in start
+    assert "random_image_state.json" in start
+    assert "llm_models" in start
+    assert "_ensure_ollama_model" not in admin
+    assert "--no-cache-dir" in admin
+    assert '"llm_models"' in admin
+
+
+def test_prompt_asks_the_model_to_call_tools():
+    text = clear_context()[0]["content"]
+    assert "web_search" in text
+    assert "fetch_page" in text
+    assert "already injected" not in text
+
+
+def test_fetch_page_blocks_private_targets_and_strips_markup(monkeypatch):
+    for url in (
+        "http://127.0.0.1/",
+        "http://169.254.169.254/latest/meta-data/",
+        "http://localhost/",
+        "file:///etc/passwd",
+    ):
+        text = gpt.fetch_page(url)
+        assert text.startswith("fetch_page error:")
+        assert "root:" not in text
+
+    def fake_fetch(url, **kwargs):
+        html = "<html><script>secret()</script><style>x{}</style><p>Hello &amp; welcome</p></html>"
+        return url, "text/html", html.encode()
+
+    monkeypatch.setattr(net_safety, "fetch_bytes", fake_fetch)
+    text = gpt.fetch_page("https://example.com/a")
+    assert "Hello & welcome" in text
+    assert "secret" not in text
+    assert "<p>" not in text
+
+
+def test_web_search_parses_duckduckgo_and_a_configured_backend(monkeypatch):
+    html = (
+        '<a class="result__a" href="https://duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.com%2Fsnake">Snake</a>'
+        '<a class="result__snippet">A game</a>'
+    )
+
+    class _Page:
+        status_code = 200
+        text = html
+
+        def raise_for_status(self):
+            return None
+
+    monkeypatch.delenv("SEARCH_API_URL", raising=False)
+    monkeypatch.setattr(gpt.requests, "post", lambda *args, **kwargs: _Page())
+    text = gpt.web_search("google snake")
+    assert "https://example.com/snake" in text
+    assert "Snake" in text
+    assert "A game" in text
+
+    def fail_get(url, params=None, headers=None, timeout=None):
+        raise requests.Timeout("slow")
+
+    monkeypatch.setattr(gpt.requests, "post", lambda *args, **kwargs: (_ for _ in ()).throw(requests.Timeout("slow")))
+    monkeypatch.setattr(gpt.requests, "get", fail_get)
+    assert gpt.web_search("google snake").startswith("web_search error:")
+
+    monkeypatch.setenv("SEARCH_API_URL", "http://searx.example/search")
+    monkeypatch.setenv("SEARCH_API_KEY", "secret")
+
+    class _Json:
+        status_code = 200
+        headers = {"Content-Type": "application/json"}
+        text = "{}"
+
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return {"results": [{"title": "Cat", "url": "https://example.com/c", "content": "meow"}]}
+
+    def configured_get(url, params=None, headers=None, timeout=None):
+        assert params["q"] == "cats"
+        assert params["format"] == "json"
+        assert headers["Authorization"] == "Bearer secret"
+        return _Json()
+
+    monkeypatch.setattr(gpt.requests, "get", configured_get)
+    assert "https://example.com/c" in gpt.web_search("cats")
+    assert "meow" in gpt.web_search("cats")
+
+
+def test_empty_duckduckgo_falls_back_to_bing_rss(monkeypatch):
+    class _Empty:
+        status_code = 200
+        text = "<html>anomaly-modal</html>"
+
+        def raise_for_status(self):
+            return None
+
+    monkeypatch.delenv("SEARCH_API_URL", raising=False)
+    monkeypatch.setattr(gpt.requests, "post", lambda *args, **kwargs: _Empty())
+
+    def get(url, params=None, headers=None, timeout=None):
+        if "duckduckgo" in url:
+            class _Instant:
+                status_code = 200
+                text = "{}"
+                headers = {"Content-Type": "application/json"}
+
+                def raise_for_status(self):
+                    return None
+
+                def json(self):
+                    return {"AbstractText": "", "RelatedTopics": []}
+
+            return _Instant()
+
+        class _Rss:
+            status_code = 200
+            text = (
+                '<?xml version="1.0"?><rss><channel><item>'
+                "<title>Qwen</title><link>https://qwen.ai/home</link>"
+                "<description>Official site</description>"
+                "</item></channel></rss>"
+            )
+
+            def raise_for_status(self):
+                return None
+
+        return _Rss()
+
+    monkeypatch.setattr(gpt.requests, "get", get)
+    text = gpt.web_search("Qwen model")
+    assert "https://qwen.ai/home" in text
+    assert "Official site" in text
+
+
+def test_tool_loop_cites_sources_and_survives_tool_errors(monkeypatch):
+    llm_host.set_status("ready", "test")
+    calls = {"n": 0}
+
+    def complete(messages, tools=None, timeout=None):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [
+                    {
+                        "id": "call_1",
+                        "type": "function",
+                        "function": {
+                            "name": "web_search",
+                            "arguments": json.dumps({"query": "google snake"}),
+                        },
+                    }
+                ],
+            }
+        assert any(message.get("role") == "tool" for message in messages)
+        return {"role": "assistant", "content": "Snake is a game."}
+
+    monkeypatch.setattr(llm_host, "chat_completion", complete)
+    monkeypatch.setattr(
+        gpt,
+        "web_search",
+        lambda query, max_results=5: "1. Snake\n   URL: https://example.com/snake\n   A game",
+    )
+    notes = []
+    reply = gpt.chat_with_gpt(
+        [{"role": "user", "content": "what is google snake?"}],
+        status_notify=notes.append,
+    )
+    assert "Snake is a game." in reply
+    assert "Sources:" in reply
+    assert "https://example.com/snake" in reply
+    assert any("Searching" in note for note in notes)
+    assert calls["n"] == 2
+
+    def fail_then_answer(messages, tools=None, timeout=None):
+        if tools:
+            return {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [
+                    {
+                        "id": "call_9",
+                        "type": "function",
+                        "function": {"name": "web_search", "arguments": {"query": "news"}},
+                    }
+                ],
+            }
+        blob = "\n".join(message.get("content", "") for message in messages)
+        assert "web_search error: Timeout" in blob
+        return {"role": "assistant", "content": "I could not look that up."}
+
+    monkeypatch.setattr(llm_host, "chat_completion", fail_then_answer)
+    monkeypatch.setattr(gpt, "web_search", lambda query, max_results=5: "web_search error: Timeout")
+    reply = gpt.chat_with_gpt([{"role": "user", "content": "news?"}])
+    assert "could not look that up" in reply
+
+
+def test_tool_rounds_are_capped(monkeypatch):
+    llm_host.set_status("ready", "test")
+    calls = {"n": 0}
+
+    def always(messages, tools=None, timeout=None):
+        calls["n"] += 1
+        if tools:
+            return {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [
+                    {
+                        "id": f"call_{calls['n']}",
+                        "type": "function",
+                        "function": {"name": "fetch_page", "arguments": {"url": "https://example.com"}},
+                    }
+                ],
+            }
+        return {"role": "assistant", "content": "done"}
+
+    monkeypatch.setattr(llm_host, "chat_completion", always)
+    monkeypatch.setattr(gpt, "fetch_page", lambda url: "fetch_page error: Timeout")
+    monkeypatch.setenv("LLM_TOOL_ROUNDS", "3")
+    notes = []
+    reply = gpt.chat_with_gpt([{"role": "user", "content": "open it"}], status_notify=notes.append)
+    assert reply == "done"
+    assert calls["n"] == 4
+    assert any("Opening" in note for note in notes)
+
+
+def test_warming_and_timeout_do_not_crash(monkeypatch):
+    llm_host.set_status("downloading", "Q2_K shard 2/3, 40%")
+
+    def boom(*args, **kwargs):
+        raise AssertionError("model should not be called")
+
+    monkeypatch.setattr(llm_host, "chat_completion", boom)
+    reply = gpt.chat_with_gpt([{"role": "user", "content": "hi"}])
+    assert "Q2_K" in reply
+    assert "downloading" in reply.lower()
+
+    llm_host.set_status("ready", "test")
+    attempts = {"n": 0}
+
+    def slow(messages, tools=None, timeout=None):
+        attempts["n"] += 1
+        if attempts["n"] == 1:
+            raise llm_host.LLMError("slow", kind="timeout")
+        return {"role": "assistant", "content": "hello"}
+
+    monkeypatch.setattr(llm_host, "chat_completion", slow)
+    notes = []
+    reply = gpt.chat_with_gpt([{"role": "user", "content": "hi"}], status_notify=notes.append)
+    assert reply == "hello"
+    assert attempts["n"] == 2
+    assert notes
+
+
+def test_second_chat_waits_instead_of_overlapping():
+    llm_host.set_status("ready", "test")
+    held = threading.Event()
+    release = threading.Event()
+
+    def holder():
+        gpt._chat_lock.acquire()
+        held.set()
+        release.wait(30)
+        gpt._chat_lock.release()
+
+    thread = threading.Thread(target=holder)
+    thread.start()
+    assert held.wait(2)
+    try:
+        reply = gpt.chat_with_gpt([{"role": "user", "content": "hi"}])
+    finally:
+        release.set()
+        thread.join(5)
+    assert "still answering" in reply

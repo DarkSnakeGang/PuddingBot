@@ -151,10 +151,21 @@ async def send_message(message: Message, user_message: str, user="Nobody") -> No
             await _send_player_records_lookup(message, target, queried_player)
             return
 
-        # Run sync AI / response logic off the event loop so status messages can send
-        response = await asyncio.to_thread(
-            get_response, user_message, user, status_notify
-        )
+        # Typing stays up while the model and its web tools run, which is slow on CPU.
+        entered_typing = False
+        typing_cm = target.typing()
+        try:
+            await typing_cm.__aenter__()
+            entered_typing = True
+        except Exception as typing_error:
+            print(f"[DEBUG] typing indicator failed: {typing_error}")
+        try:
+            response = await asyncio.to_thread(
+                get_response, user_message, user, status_notify
+            )
+        finally:
+            if entered_typing:
+                await typing_cm.__aexit__(None, None, None)
         if isinstance(response, PatternResult):
             print("[PuddingBot]: " + response.content)
             if response.png:
@@ -555,6 +566,9 @@ async def load_extensions():
 
 # Main entry point
 async def main() -> None:
+    from chat.llm_host import start_background
+
+    start_background()
     async with bot:
         await load_extensions()
         await bot.start(token=TOKEN)
