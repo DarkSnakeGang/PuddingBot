@@ -10,6 +10,7 @@ import discord
 from discord import Intents, Message, Object, NotFound, Forbidden, HTTPException, File
 from discord.ext import commands
 from chat import get_response, is_allowed_poi_message, mentions_67, parse_how_many_records_player, visible_text
+from chat.gpt import bind_async_loop
 import data_management as dm
 import asyncio
 import wall
@@ -118,6 +119,7 @@ async def send_message(message: Message, user_message: str, user="Nobody") -> No
 
     try:
         loop = asyncio.get_running_loop()
+        bind_async_loop(loop)
         target = message.author if is_private else message.channel
 
         def status_notify(text: str) -> None:
@@ -246,6 +248,7 @@ async def on_ready() -> None:
     if _commands_synced:
         return
     _commands_synced = True
+    bind_async_loop(asyncio.get_running_loop())
 
     # Sync slash/context commands.
     # Global sync publishes the public Commands list (like esmBot's profile).
