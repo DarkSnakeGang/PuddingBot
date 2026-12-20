@@ -69,6 +69,7 @@ Optional `.env` settings (defaults in parentheses):
 | `LLM_CONTEXT` | Context length (`4096`) |
 | `LLM_THREADS` | CPU threads (usable cores, 4 on the current host) |
 | `LLM_TIMEOUT` / `LLM_RETRY_TIMEOUT` | Per-reply inference timeouts in seconds (`600` / `900`) |
+| `LLM_MAX_QUEUE` | How many chat mentions may wait behind the reply in progress (`10`, clamped to `1`–`50`). Extra mentions get a busy reply instead of waiting |
 | `LLM_LOAD_TIMEOUT` | First llama-server readiness window in seconds (`3600`). If it elapses and the process is still up, the bot keeps waiting and recovers when `/health` returns 200 |
 | `LLM_REASONING_EFFORT` | `off` by default, so replies do not spend a long time thinking |
 | `SEARCH_API_URL` / `SEARCH_API_KEY` | Optional search backend. Unset uses DuckDuckGo and needs no key |
@@ -81,7 +82,7 @@ Optional `.env` settings (defaults in parentheses):
 
 ## AI Integration
 
-Chat runs on llama.cpp (`llama-server`, CPU only). The default model is the official Qwen3-8B Q4_K_M GGUF (5,027,783,488 bytes, about 4.7 GiB). RAM counted for the check is that file plus a 2.5 GiB reserve (about 7.2 GiB). Disk is the download plus a 3 GiB margin. Thinking is off (`--reasoning off`, `--reasoning-budget 0`, `enable_thinking: false`, `/no_think`, and `<think>` tags stripped). The model can call `web_search` and `fetch_page`. Search tries DuckDuckGo, then DuckDuckGo instant answers, then Bing's public RSS if those are empty. `SEARCH_API_URL` (and optional `SEARCH_API_KEY`) replaces that. Pages are fetched with the existing public-URL checks (no private or metadata addresses). Replies that used the web include the source links. Discord shows typing only while a mention is being answered, including while a tool runs, plus a short "Searching the web..." or "Opening a page..." message.
+Chat runs on llama.cpp (`llama-server`, CPU only). The default model is the official Qwen3-8B Q4_K_M GGUF (5,027,783,488 bytes, about 4.7 GiB). RAM counted for the check is that file plus a 2.5 GiB reserve (about 7.2 GiB). Disk is the download plus a 3 GiB margin. Thinking is off (`--reasoning off`, `--reasoning-budget 0`, `enable_thinking: false`, `/no_think`, and `<think>` tags stripped). The model can call `web_search` and `fetch_page`. Search tries DuckDuckGo, then DuckDuckGo instant answers, then Bing's public RSS if those are empty. `SEARCH_API_URL` (and optional `SEARCH_API_KEY`) replaces that. Pages are fetched with the existing public-URL checks (no private or metadata addresses). Replies that used the web include the source links. Discord shows typing only while a mention is being answered, including while a tool runs, plus a short "Searching the web..." or "Opening a page..." message. Mentions are answered one at a time in arrival order. A mention that has to wait is told its place in line. If that waiting line is full, the bot says so and asks the person to try again.
 
 ## Commands
 
@@ -92,7 +93,7 @@ Chat runs on llama.cpp (`llama-server`, CPU only). The default model is the offi
 - `pattern <90-cell grid>` - Solve a wall pattern (pudding clipboard paste works as-is)
 - `/wallall` - Same Wall All solver via slash command
 - `/random-images` - Turn surprise meme images on or off for yourself (default on). Leave the choice empty to check. The reply is only visible to you. Opt-outs are stored in `random_image_state.json` (not committed; kept across self-updates and restarts). This does not change `gif <emotion>` or any other command.
-- `/llm-status` - Admin only. Shows cgroup-aware CPU, RAM, and disk specs plus the current local model state. The reply is only visible to you.
+- `/llm-status` - Admin only. Shows cgroup-aware CPU, RAM, and disk specs, the current local model state, and the chat queue. The reply is only visible to you.
 
 ## File Structure
 

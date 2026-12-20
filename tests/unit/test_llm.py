@@ -647,26 +647,308 @@ def test_warming_and_timeout_do_not_crash(monkeypatch):
     assert notes
 
 
-def test_second_chat_waits_instead_of_overlapping():
+def _ready_reply(monkeypatch, complete):
     llm_host.set_status("ready", "test")
-    held = threading.Event()
-    release = threading.Event()
+    gpt.reset_chat_queue()
+    monkeypatch.setattr(llm_host, "chat_completion", complete)
 
-    def holder():
-        gpt._chat_lock.acquire()
-        held.set()
-        release.wait(30)
-        gpt._chat_lock.release()
 
-    thread = threading.Thread(target=holder)
-    thread.start()
-    assert held.wait(2)
+def _user(text: str):
+    return [{"role": "user", "content": text}]
+
+
+def test_max_queue_size_defaults_and_clamps(monkeypatch):
+    monkeypatch.delenv("LLM_MAX_QUEUE", raising=False)
+    assert gpt.max_queue_size() == 10
+    monkeypatch.setenv("LLM_MAX_QUEUE", "3")
+    assert gpt.max_queue_size() == 3
+    monkeypatch.setenv("LLM_MAX_QUEUE", "0")
+    assert gpt.max_queue_size() == 1
+    monkeypatch.setenv("LLM_MAX_QUEUE", "99")
+    assert gpt.max_queue_size() == 50
+    monkeypatch.setenv("LLM_MAX_QUEUE", "nope")
+    assert gpt.max_queue_size() == 10
+
+
+def test_chat_queue_runs_concurrent_callers_in_fifo_order(monkeypatch):
+    started = {name: threading.Event() for name in ("A", "B", "C")}
+    release = {name: threading.Event() for name in ("A", "B", "C")}
+    queued = {name: threading.Event() for name in ("B", "C")}
+    order = []
+    order_lock = threading.Lock()
+    results = {}
+
+    def complete(messages, tools=None, timeout=None):
+        name = messages[-1]["content"]
+        with order_lock:
+            order.append(name)
+        started[name].set()
+        assert release[name].wait(5)
+        return {"role": "assistant", "content": f"reply-{name}"}
+
+    _ready_reply(monkeypatch, complete)
+
+    def run(name, notify=None):
+        results[name] = gpt.chat_with_gpt(_user(name), status_notify=notify)
+
+    threads = [
+        threading.Thread(target=run, args=("A",), name="chat-A"),
+        threading.Thread(
+            target=run,
+            args=("B", lambda text: queued["B"].set() if "in line" in text else None),
+            name="chat-B",
+        ),
+        threading.Thread(
+            target=run,
+            args=("C", lambda text: queued["C"].set() if "in line" in text else None),
+            name="chat-C",
+        ),
+    ]
     try:
-        reply = gpt.chat_with_gpt([{"role": "user", "content": "hi"}])
+        threads[0].start()
+        assert started["A"].wait(2)
+        threads[1].start()
+        assert queued["B"].wait(2)
+        threads[2].start()
+        assert queued["C"].wait(2)
+        assert gpt.chat_queue_snapshot()["waiting"] == 2
+        release["A"].set()
+        assert started["B"].wait(2)
+        assert not started["C"].is_set()
+        release["B"].set()
+        assert started["C"].wait(2)
+        release["C"].set()
+        for thread in threads:
+            thread.join(5)
+            assert not thread.is_alive()
+    finally:
+        for event in release.values():
+            event.set()
+        for thread in threads:
+            thread.join(5)
+        gpt.reset_chat_queue()
+
+    assert order == ["A", "B", "C"]
+    assert results == {"A": "reply-A", "B": "reply-B", "C": "reply-C"}
+
+
+def test_chat_queue_rejects_when_waiting_line_is_full(monkeypatch):
+    monkeypatch.setenv("LLM_MAX_QUEUE", "1")
+    started = threading.Event()
+    release = threading.Event()
+    queued = threading.Event()
+    results = {}
+
+    def complete(messages, tools=None, timeout=None):
+        name = messages[-1]["content"]
+        started.set()
+        assert release.wait(5)
+        return {"role": "assistant", "content": f"reply-{name}"}
+
+    _ready_reply(monkeypatch, complete)
+
+    def run_a():
+        results["A"] = gpt.chat_with_gpt(_user("A"))
+
+    def run_b():
+        results["B"] = gpt.chat_with_gpt(
+            _user("B"),
+            status_notify=lambda text: queued.set() if "in line" in text else None,
+        )
+
+    thread_a = threading.Thread(target=run_a, name="chat-A")
+    thread_b = threading.Thread(target=run_b, name="chat-B")
+    try:
+        thread_a.start()
+        assert started.wait(2)
+        thread_b.start()
+        assert queued.wait(2)
+        reply = gpt.chat_with_gpt(_user("C"))
+        assert reply == gpt.QUEUE_FULL_MESSAGE
+        assert gpt.chat_queue_snapshot()["waiting"] == 1
+        release.set()
+        thread_a.join(5)
+        thread_b.join(5)
+        assert not thread_a.is_alive()
+        assert not thread_b.is_alive()
+    finally:
+        release.set()
+        thread_a.join(5)
+        thread_b.join(5)
+        gpt.reset_chat_queue()
+
+    assert results["A"] == "reply-A"
+    assert results["B"] == "reply-B"
+
+
+def test_status_notify_reports_queue_position_only_when_waiting(monkeypatch):
+    started = threading.Event()
+    release = threading.Event()
+    queued = threading.Event()
+    notes = {"A": [], "B": [], "C": []}
+
+    def complete(messages, tools=None, timeout=None):
+        name = messages[-1]["content"]
+        if name == "A":
+            started.set()
+            assert release.wait(5)
+        return {"role": "assistant", "content": f"reply-{name}"}
+
+    _ready_reply(monkeypatch, complete)
+
+    immediate = gpt.chat_with_gpt(_user("solo"), status_notify=notes["A"].append)
+    assert immediate == "reply-solo"
+    assert notes["A"] == []
+
+    def run_a():
+        gpt.chat_with_gpt(_user("A"), status_notify=notes["A"].append)
+
+    queued_c = threading.Event()
+
+    def run_waiter(name, queued_event):
+        def notify(text):
+            notes[name].append(text)
+            if "in line" in text:
+                queued_event.set()
+
+        gpt.chat_with_gpt(_user(name), status_notify=notify)
+
+    thread_a = threading.Thread(target=run_a, name="chat-A")
+    thread_b = threading.Thread(target=run_waiter, args=("B", queued), name="chat-B")
+    thread_c = threading.Thread(target=run_waiter, args=("C", queued_c), name="chat-C")
+    try:
+        notes["A"] = []
+        thread_a.start()
+        assert started.wait(2)
+        thread_b.start()
+        assert queued.wait(2)
+        thread_c.start()
+        assert queued_c.wait(2)
+        release.set()
+        thread_a.join(5)
+        thread_b.join(5)
+        thread_c.join(5)
+    finally:
+        release.set()
+        thread_a.join(5)
+        thread_b.join(5)
+        thread_c.join(5)
+        gpt.reset_chat_queue()
+
+    assert notes["A"] == []
+    assert notes["B"] == [
+        "You're #1 in line — I'll answer as soon as I finish the current message..."
+    ]
+    assert notes["C"] == [
+        "You're #2 in line — I'll answer as soon as I finish the messages ahead of you..."
+    ]
+
+
+def test_chat_queue_recovers_after_a_queued_request_raises(monkeypatch):
+    started = {name: threading.Event() for name in ("A", "B", "C")}
+    release_a = threading.Event()
+    queued = {name: threading.Event() for name in ("B", "C")}
+    results = {}
+    order = []
+
+    def generate(messages, status_notify):
+        name = messages[-1]["content"]
+        order.append(name)
+        started[name].set()
+        if name == "A":
+            assert release_a.wait(5)
+            return "reply-A"
+        if name == "B":
+            raise RuntimeError("queued boom")
+        return "reply-C"
+
+    llm_host.set_status("ready", "test")
+    gpt.reset_chat_queue()
+    monkeypatch.setattr(gpt, "_generate", generate)
+
+    def run(name):
+        def notify(text):
+            if name in queued and "in line" in text:
+                queued[name].set()
+
+        results[name] = gpt.chat_with_gpt(_user(name), status_notify=notify)
+
+    threads = [
+        threading.Thread(target=run, args=("A",), name="chat-A"),
+        threading.Thread(target=run, args=("B",), name="chat-B"),
+        threading.Thread(target=run, args=("C",), name="chat-C"),
+    ]
+    try:
+        threads[0].start()
+        assert started["A"].wait(2)
+        threads[1].start()
+        assert queued["B"].wait(2)
+        threads[2].start()
+        assert queued["C"].wait(2)
+        release_a.set()
+        for thread in threads:
+            thread.join(5)
+            assert not thread.is_alive()
+    finally:
+        release_a.set()
+        for thread in threads:
+            thread.join(5)
+        gpt.reset_chat_queue()
+
+    assert order == ["A", "B", "C"]
+    assert results["A"] == "reply-A"
+    assert "something went wrong" in results["B"]
+    assert results["C"] == "reply-C"
+    assert gpt.chat_queue_snapshot() == {
+        "active": False,
+        "waiting": 0,
+        "max_waiting": gpt.max_queue_size(),
+    }
+
+
+def test_model_not_ready_returns_without_taking_a_queue_slot(monkeypatch):
+    started = threading.Event()
+    release = threading.Event()
+    queued = threading.Event()
+
+    def complete(messages, tools=None, timeout=None):
+        started.set()
+        assert release.wait(5)
+        return {"role": "assistant", "content": "reply-A"}
+
+    def boom(*args, **kwargs):
+        raise AssertionError("not-ready chat must not call the model")
+
+    _ready_reply(monkeypatch, complete)
+    thread = threading.Thread(
+        target=lambda: gpt.chat_with_gpt(_user("A")),
+        name="chat-A",
+    )
+    try:
+        thread.start()
+        assert started.wait(2)
+        llm_host.set_status("downloading", "Q4_K_M shard 1/1, 40%")
+        reply = gpt.chat_with_gpt(_user("B"), status_notify=lambda text: queued.set())
+        assert "downloading" in reply.lower()
+        assert "Q4_K_M" in reply
+        assert not queued.is_set()
+        snapshot = gpt.chat_queue_snapshot()
+        assert snapshot["active"] is True
+        assert snapshot["waiting"] == 0
+        release.set()
+        thread.join(5)
+        assert not thread.is_alive()
     finally:
         release.set()
         thread.join(5)
-    assert "still answering" in reply
+        gpt.reset_chat_queue()
+
+    llm_host.set_status("loading", "starting llama-server")
+    monkeypatch.setattr(llm_host, "chat_completion", boom)
+    idle = gpt.chat_with_gpt(_user("C"))
+    assert "loading" in idle.lower()
+    assert gpt.chat_queue_snapshot()["active"] is False
+    assert gpt.chat_queue_snapshot()["waiting"] == 0
 
 
 def test_ordinary_chat_does_not_call_the_model(monkeypatch):

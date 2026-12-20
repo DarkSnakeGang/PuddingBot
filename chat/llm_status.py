@@ -8,7 +8,7 @@ from typing import List, Optional, Tuple
 
 import requests
 
-from chat import llm_host
+from chat import gpt, llm_host
 from chat.host_specs import (
     HostSpecs,
     detect_host_specs,
@@ -61,6 +61,13 @@ def format_llm_status(
     state, detail = llm_host.get_status()
     model, quant = configured_model()
     running, health_text = health if health is not None else llama_server_health()
+    queue = gpt.chat_queue_snapshot()
+    if queue["active"]:
+        queue_text = (
+            f"answering, {queue['waiting']} waiting (max {queue['max_waiting']})"
+        )
+    else:
+        queue_text = f"idle, {queue['waiting']} waiting (max {queue['max_waiting']})"
     model_dir = Path(specs.model_dir)
     files = weights if weights is not None else list_weight_files(model_dir)
     quota, cpuset = format_cpu_quota(specs)
@@ -104,6 +111,7 @@ def format_llm_status(
         "**LLM**",
         f"- Configured: {model} / {quant}",
         f"- State: {state}",
+        f"- Queue: {queue_text}",
         f"- llama-server: {'running' if running else 'stopped'}, {health_text}",
     ]
     if files:

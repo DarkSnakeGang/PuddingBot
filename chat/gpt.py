@@ -10,7 +10,8 @@ import os
 import re
 import threading
 import xml.etree.ElementTree as ElementTree
-from typing import Any, Callable, Dict, List, Optional
+from collections import deque
+from typing import Any, Callable, Deque, Dict, List, Optional, Tuple
 from urllib.parse import parse_qs, quote_plus, urlparse, unquote
 
 import requests
@@ -28,7 +29,13 @@ REPLY_LIMIT = 1900
 SEARCH_TIMEOUT = 20
 USER_AGENT = "PuddingBot/1.0 (+https://github.com/DarkSnakeGang/PuddingBot)"
 
-_chat_lock = threading.Lock()
+DEFAULT_MAX_QUEUE = 10
+MIN_MAX_QUEUE = 1
+MAX_MAX_QUEUE = 50
+QUEUE_FULL_MESSAGE = (
+    "I'm busy with a few messages right now and the queue is full. "
+    "Please try again in a moment."
+)
 
 
 def _env_int(name: str, default: int, upper: int) -> int:
@@ -46,6 +53,105 @@ def _timeouts() -> tuple:
     first = _env_int("LLM_TIMEOUT", 600, 3600) or 600
     retry = _env_int("LLM_RETRY_TIMEOUT", 900, 3600)
     return first, max(first, retry)
+
+
+def max_queue_size() -> int:
+    """Waiting-room size for chat requests. The active reply is not counted."""
+    raw = os.getenv("LLM_MAX_QUEUE", "").strip()
+    if not raw:
+        return DEFAULT_MAX_QUEUE
+    try:
+        value = int(raw)
+    except ValueError:
+        return DEFAULT_MAX_QUEUE
+    return max(MIN_MAX_QUEUE, min(value, MAX_MAX_QUEUE))
+
+
+def _queue_position_message(position: int) -> str:
+    if position <= 1:
+        return (
+            "You're #1 in line — I'll answer as soon as I finish the current message..."
+        )
+    return (
+        f"You're #{position} in line — I'll answer as soon as I finish the messages ahead of you..."
+    )
+
+
+class _ChatTicket:
+    __slots__ = ("ready", "left")
+
+    def __init__(self) -> None:
+        self.ready = threading.Event()
+        self.left = False
+
+
+class _ChatQueue:
+    """One in-flight llama.cpp reply, plus a bounded FIFO of waiters."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._waiting: Deque[_ChatTicket] = deque()
+        self._active = False
+
+    def snapshot(self) -> Dict[str, Any]:
+        with self._lock:
+            return {
+                "active": self._active,
+                "waiting": len(self._waiting),
+                "max_waiting": max_queue_size(),
+            }
+
+    def try_enter(self) -> Tuple[Optional[_ChatTicket], int]:
+        """Admit a caller. Returns (ticket, wait_position). ticket is None when full.
+
+        wait_position is 0 when this caller runs immediately, otherwise 1-based
+        place in line behind the active reply.
+        """
+        ticket = _ChatTicket()
+        with self._lock:
+            if not self._active and not self._waiting:
+                self._active = True
+                ticket.ready.set()
+                return ticket, 0
+            if len(self._waiting) >= max_queue_size():
+                return None, 0
+            self._waiting.append(ticket)
+            return ticket, len(self._waiting)
+
+    def leave(self, ticket: _ChatTicket) -> None:
+        nxt: Optional[_ChatTicket] = None
+        with self._lock:
+            if ticket.left:
+                return
+            ticket.left = True
+            try:
+                self._waiting.remove(ticket)
+                return
+            except ValueError:
+                pass
+            if self._waiting:
+                nxt = self._waiting.popleft()
+            else:
+                self._active = False
+        if nxt is not None:
+            nxt.ready.set()
+
+    def reset(self) -> None:
+        """Drop waiters. Tests only; live callers must already have left."""
+        with self._lock:
+            self._waiting.clear()
+            self._active = False
+
+
+_chat_queue = _ChatQueue()
+
+
+def chat_queue_snapshot() -> Dict[str, Any]:
+    return _chat_queue.snapshot()
+
+
+def reset_chat_queue() -> None:
+    _chat_queue.reset()
 
 
 TOOLS = [
@@ -521,9 +627,14 @@ def chat_with_gpt(messages: List[Dict[str, Any]], status_notify=None) -> str:
     waiting = llm_host.user_status_message()
     if waiting:
         return waiting
-    if not _chat_lock.acquire(timeout=5):
-        return "I'm still answering the previous message. Try again in a moment."
+    ticket: Optional[_ChatTicket] = None
     try:
+        ticket, position = _chat_queue.try_enter()
+        if ticket is None:
+            return QUEUE_FULL_MESSAGE
+        if position:
+            _notify(status_notify, _queue_position_message(position))
+            ticket.ready.wait()
         waiting = llm_host.user_status_message()
         if waiting:
             return waiting
@@ -537,4 +648,5 @@ def chat_with_gpt(messages: List[Dict[str, Any]], status_notify=None) -> str:
         print(f"[llm] unexpected chat error: {type(exc).__name__}: {exc}")
         return "Sorry, something went wrong while generating a reply. Please try again."
     finally:
-        _chat_lock.release()
+        if ticket is not None:
+            _chat_queue.leave(ticket)
