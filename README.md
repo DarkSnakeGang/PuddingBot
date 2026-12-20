@@ -67,6 +67,7 @@ Optional `.env` settings (defaults in parentheses):
 | `LLM_MODEL_DIR` | GGUF directory (`/root/.ollama/gguf` when that volume is writable) |
 | `LLM_MODEL_PATH` | Use this file and skip the download |
 | `LLM_CONTEXT` | Context length (`4096`) |
+| `LLM_MAX_TOKENS` | Max tokens per model reply (`320`) |
 | `LLM_THREADS` | CPU threads (usable cores, 4 on the current host) |
 | `LLM_TIMEOUT` / `LLM_RETRY_TIMEOUT` | Per-reply inference timeouts in seconds (`600` / `900`) |
 | `LLM_MAX_QUEUE` | How many chat mentions may wait behind the reply in progress (`10`, clamped to `1`–`50`). Extra mentions get a busy reply instead of waiting |

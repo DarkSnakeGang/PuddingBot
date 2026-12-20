@@ -45,6 +45,7 @@ DEFAULT_DISK_MARGIN = 3 * GiB
 DEFAULT_RAM_RESERVE = int(2.5 * GiB)
 DEFAULT_CONTEXT = 4096
 DEFAULT_PORT = 18080
+DEFAULT_MAX_TOKENS = 320
 DEFAULT_LOAD_TIMEOUT = 3600
 DOWNLOAD_CONNECT_TIMEOUT = 60
 DOWNLOAD_STALL_TIMEOUT = 300
@@ -228,7 +229,7 @@ def load_timeout() -> int:
 
 
 def max_output_tokens() -> int:
-    return max(32, env_int("LLM_MAX_TOKENS", 512))
+    return max(32, env_int("LLM_MAX_TOKENS", DEFAULT_MAX_TOKENS))
 
 
 def set_status(state: str, detail: str = "") -> None:
