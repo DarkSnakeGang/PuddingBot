@@ -90,6 +90,7 @@ Chat runs on llama.cpp (`llama-server`, CPU only). The default model is Unsloth'
 - `pattern <90-cell grid>` - Solve a wall pattern (pudding clipboard paste works as-is)
 - `/wallall` - Same Wall All solver via slash command
 - `/random-images` - Turn surprise meme images on or off for yourself (default on). Leave the choice empty to check. The reply is only visible to you. Opt-outs are stored in `random_image_state.json` (not committed; kept across self-updates and restarts). This does not change `gif <emotion>` or any other command.
+- `/llm-status` - Admin only. Shows cgroup-aware CPU, RAM, and disk specs plus the current local model state. The reply is only visible to you.
 
 ## File Structure
 
@@ -97,7 +98,7 @@ Chat runs on llama.cpp (`llama-server`, CPU only). The default model is Unsloth'
 /
   main.py, start.sh, Dockerfile, requirements.txt
   data_management.py, github_cache_fetcher.py
-  chat/          Message replies and the local Qwen4 server
+  chat/          Message replies, host specs, and the local Qwen4 server
   cogs/          Discord slash/context command extensions
   wall/          Wall All solver, renderer, Discord stream updates
   native/        C Warnsdorff DFS extension (warnsdorff_c)

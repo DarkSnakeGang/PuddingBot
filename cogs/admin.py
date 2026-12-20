@@ -182,6 +182,12 @@ class Admin(commands.Cog):
         self._update_lock = asyncio.Lock()
 
     async def cog_load(self) -> None:
+        try:
+            from chat.host_specs import detect_host_specs, format_host_summary
+
+            print(f"[llm] {format_host_summary(detect_host_specs())}", flush=True)
+        except Exception as error:
+            print(f"[llm] host spec detection failed: {error}", flush=True)
         if AUTO_UPDATE_ENABLED:
             if not self.auto_update_task.is_running():
                 self.auto_update_task.start()
@@ -300,6 +306,39 @@ class Admin(commands.Cog):
             f"(Also runs automatically on bot startup.)",
             ephemeral=True,
         )
+
+    @app_commands.command(
+        name="llm-status",
+        description="Show host specs and local LLM status (admin only)",
+    )
+    @app_commands.default_permissions(administrator=True)
+    async def llm_status_command(self, interaction: discord.Interaction):
+        if not interaction.guild:
+            await interaction.response.send_message(
+                "Run this in the server.",
+                ephemeral=True,
+            )
+            return
+
+        is_admin = (
+            isinstance(interaction.user, discord.Member)
+            and interaction.user.guild_permissions.administrator
+        )
+        if not (self._is_owner(interaction.user.id) or is_admin):
+            await interaction.response.send_message(
+                "You need the **Administrator** permission to run this command.",
+                ephemeral=True,
+            )
+            return
+
+        await interaction.response.defer(ephemeral=True)
+        from chat.llm_status import collect_llm_status
+
+        try:
+            text = await asyncio.to_thread(collect_llm_status)
+        except Exception as error:
+            text = f"Could not read LLM status: {error}"
+        await interaction.followup.send(text, ephemeral=True)
 
     @app_commands.command(
         name="update",
