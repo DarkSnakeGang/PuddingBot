@@ -509,6 +509,8 @@ def test_system_prompt_stays_compact_and_keeps_key_facts():
         "MUST call fss_record not fss_player",
         "always call fss_player or fss_career before saying you don't know them",
         "never claim someone isn't in the WR database without checking",
+        "FSS Mix, No CE, and CE are leaderboard filters",
+        "never game categories",
     ):
         assert needle in text
     assert "SpaceDoge" not in text
@@ -1652,6 +1654,11 @@ def test_fss_tool_schemas_are_compact_and_valid():
     assert "1a/3a/5a/10a/Dice/Bomb/Tally" in apples_desc
     for count in ("1a", "3a", "5a", "10a", "Dice", "Bomb", "Tally"):
         assert count in apples_desc
+    for name in ("fss_player", "fss_stats", "fss_compare", "fss_career", "fss_unheld"):
+        ce_desc = _tool_by_name(name)["function"]["parameters"]["properties"]["ce_display"]["description"]
+        assert "Mix=base+CE" in ce_desc
+        assert "No CE" in ce_desc
+        assert "Leaderboard filters, never categories" in ce_desc
 
 
 def test_fss_tool_dispatch_calls_each_lookup(monkeypatch):
@@ -1749,7 +1756,9 @@ def test_fss_player_formats_mocked_profile(monkeypatch):
 
     text = gpt.fss_player("puddingfan")
     assert "PuddingFan" in text
-    assert "WR count: 3 total (main 2, CE 1)" in text
+    assert "WR count: 3 total (2 base game, 1 CE)" in text
+    assert "Holds (filter: base game + CE combined):" in text
+    assert "CE Mix" not in text
     assert "Peak WRs: 4 on 2024-05-01" in text
     assert "Wall" in text
     assert "28s 485ms" in text
@@ -1759,6 +1768,7 @@ def test_fss_player_formats_mocked_profile(monkeypatch):
     mixed = gpt.fss_player("puddingfan", ce_display="Off")
     assert "Chess" not in mixed
     assert "Wall" in mixed
+    assert "Holds (filter: base game only (no CE)):" in mixed
 
 
 def test_fss_record_formats_mocked_wr_and_aliases(monkeypatch):
@@ -1920,10 +1930,12 @@ def test_fss_stats_rankings_and_leaderboard(monkeypatch):
     assert "2. Other — 8 WRs" in rankings
     assert "Third" not in rankings
     assert "... 1 more players" in rankings
+    assert "filter: base game only (no CE)" in rankings
 
     board = gpt.fss_stats(kind="leaderboard", apples="1", speed="Normal", size="Small")
     assert "Classic 25 Apples: PuddingFan 20s 000ms" in board
     assert "Wall 25 Apples: Other 28s 485ms" in board
+    assert "filter: base game only (no CE)" in board
     assert len(board) <= fss_tools.FSS_RESULT_CHARS
 
 
@@ -2015,7 +2027,7 @@ def test_fss_tool_loop_notifies_and_returns_answer(monkeypatch):
         gpt,
         "fss_player",
         lambda player, date=None, ce_display=None: (
-            "FastSnakeStats player: PuddingFan\nWR count: 3 total (main 2, CE 1)\n"
+            "FastSnakeStats player: PuddingFan\nWR count: 3 total (2 base game, 1 CE)\n"
             "Source: https://stats.googlesnakemods.com/"
         ),
     )
@@ -2357,6 +2369,7 @@ def test_fss_compare_career_and_unheld_format_mocked_data(monkeypatch):
     assert "Beta: 2 WRs" in compare
     assert "Shared/tied: 1" in compare
     assert "Classic" in compare
+    assert "filter: base game only (no CE)" in compare
     assert len(compare) <= fss_tools.FSS_RESULT_CHARS
 
     same = gpt.fss_compare("Alpha", "alpha")
@@ -2367,6 +2380,7 @@ def test_fss_compare_career_and_unheld_format_mocked_data(monkeypatch):
     assert "WR-days: 40" in career
     assert "Best hold:" in career
     assert "12d" in career
+    assert "filter: base game only (no CE)" in career
     assert len(career) <= fss_tools.FSS_RESULT_CHARS
 
     missing = gpt.fss_career("NobodyHere")
@@ -2376,6 +2390,7 @@ def test_fss_compare_career_and_unheld_format_mocked_data(monkeypatch):
     assert "FastSnakeStats unheld" in unheld_text
     assert "1. Classic" in unheld_text
     assert "... 1 more" in unheld_text
+    assert "filter: base game only (no CE)" in unheld_text
     assert len(unheld_text) <= fss_tools.FSS_RESULT_CHARS
 
     bad_tier = gpt.fss_unheld(tier="Free")

@@ -39,6 +39,9 @@ FSS_TOOL_NAMES = frozenset(
     {"fss_player", "fss_record", "fss_stats", "fss_compare", "fss_career", "fss_unheld"}
 )
 REPLY_LIMIT = 1900
+CE_DISPLAY_PARAM = (
+    "Mix=base+CE, No CE/Off=base only, CE/Only=CE only. Leaderboard filters, never categories."
+)
 SEARCH_TIMEOUT = 20
 USER_AGENT = "PuddingBot/1.0 (+https://github.com/DarkSnakeGang/PuddingBot)"
 
@@ -422,7 +425,7 @@ TOOLS = [
                 "properties": {
                     "player": {"type": "string", "description": "Name"},
                     "date": {"type": "string", "description": "YYYY-MM-DD"},
-                    "ce_display": {"type": "string", "description": "Off|Mix|Only"},
+                    "ce_display": {"type": "string", "description": CE_DISPLAY_PARAM},
                 },
             },
         },
@@ -442,7 +445,7 @@ TOOLS = [
                     "mode": {"type": "string", "description": "Mode"},
                     "run": {"type": "string", "description": "Run"},
                     "date": {"type": "string", "description": "YYYY-MM-DD"},
-                    "ce_display": {"type": "string", "description": "Off|Mix|Only"},
+                    "ce_display": {"type": "string", "description": CE_DISPLAY_PARAM},
                     "country": {"type": "string", "description": "Country"},
                     "limit": {"type": "integer", "description": "Rows"},
                 },
@@ -461,7 +464,7 @@ TOOLS = [
                     "player_a": {"type": "string", "description": "First player"},
                     "player_b": {"type": "string", "description": "Second player"},
                     "date": {"type": "string", "description": "YYYY-MM-DD"},
-                    "ce_display": {"type": "string", "description": "Off|Mix|Only"},
+                    "ce_display": {"type": "string", "description": CE_DISPLAY_PARAM},
                 },
             },
         },
@@ -477,7 +480,7 @@ TOOLS = [
                 "properties": {
                     "player": {"type": "string", "description": "Player name"},
                     "tied": {"type": "string", "description": "all|untied|tied"},
-                    "ce_display": {"type": "string", "description": "Off|Mix|Only"},
+                    "ce_display": {"type": "string", "description": CE_DISPLAY_PARAM},
                 },
             },
         },
@@ -496,7 +499,7 @@ TOOLS = [
                     "speed": {"type": "string", "description": "Speed"},
                     "size": {"type": "string", "description": "Size"},
                     "run": {"type": "string", "description": "Run mode"},
-                    "ce_display": {"type": "string", "description": "Off|Mix|Only"},
+                    "ce_display": {"type": "string", "description": CE_DISPLAY_PARAM},
                     "limit": {"type": "integer", "description": "Rows, default 10"},
                 },
             },

@@ -248,6 +248,49 @@ def _trim(text: str, limit: int = FSS_RESULT_CHARS) -> str:
     return body[: max(0, limit - 12)].rstrip() + "\n...trimmed"
 
 
+def _ce_filter_key(ce: Any) -> str:
+    return " ".join(str(ce or "").strip().lower().replace("_", " ").replace("-", " ").split())
+
+
+def _normalize_fss_ce(ce_display: Optional[str], default: str = "Off") -> str:
+    """Map tool/website CE filter names onto Off | Mix | Only.
+
+    `ce_aggregates.normalize_ce` only accepts Off|Mix|Only, so website names
+    CE and No CE would otherwise collapse to Off.
+    """
+    if ce_display is None or str(ce_display).strip() == "":
+        return default
+    aliases = {
+        "mix": "Mix",
+        "only": "Only",
+        "ce": "Only",
+        "only ce": "Only",
+        "ce only": "Only",
+        "off": "Off",
+        "no ce": "Off",
+        "exclude": "Off",
+    }
+    mapped = aliases.get(_ce_filter_key(ce_display))
+    if mapped:
+        return mapped
+    return ce_aggregates.normalize_ce(ce_display)
+
+
+def _ce_scope_label(ce: str) -> str:
+    """Turn a CE filter into an unambiguous scope label.
+
+    `ce_aggregates.normalize_ce` returns Off | Mix | Only. FastSnakeStats also
+    uses the website names No CE | Mix | CE. None of these are game categories.
+    """
+    key = _ce_filter_key(ce)
+    if key == "mix":
+        return "base game + CE combined"
+    if key in ("only", "ce", "only ce", "ce only"):
+        return "CE only"
+    # Off, No CE, Exclude, and unknown values after normalize_ce
+    return "base game only (no CE)"
+
+
 def _fss_cog():
     from cogs.fastsnakestats import FastSnakeStats
 
@@ -296,7 +339,8 @@ async def _resolve_player_name(player: str) -> Tuple[str, List[str]]:
 
 def _format_player(data: Dict[str, Any], ce_display: Optional[str]) -> str:
     cog = _fss_cog()
-    ce = ce_aggregates.normalize_ce(ce_display) if ce_display else "Mix"
+    ce = _normalize_fss_ce(ce_display, default="Mix")
+    scope = _ce_scope_label(ce)
     main = data.get("main") or {}
     ext = data.get("ce") or {}
     lines = [
@@ -304,7 +348,7 @@ def _format_player(data: Dict[str, Any], ce_display: Optional[str]) -> str:
         f"Date: {data.get('date') or 'current'}",
         (
             f"WR count: {data.get('world_records_held', 0)} total "
-            f"(main {main.get('held', 0)}, CE {ext.get('held', 0)})"
+            f"({main.get('held', 0)} base game, {ext.get('held', 0)} CE)"
         ),
         (
             f"Share: {data.get('current_percentage', 0)}% of "
@@ -328,7 +372,7 @@ def _format_player(data: Dict[str, Any], ce_display: Optional[str]) -> str:
             matching.append(item)
     shown = matching[:PLAYER_HOLD_LIMIT]
     if shown:
-        lines.append(f"Holds (CE {ce}):")
+        lines.append(f"Holds (filter: {scope}):")
         for item in shown:
             key = item.get("settings") or ""
             run = item.get("run") or {}
@@ -340,7 +384,7 @@ def _format_player(data: Dict[str, Any], ce_display: Optional[str]) -> str:
         if leftover:
             lines.append(f"... {leftover} more holds")
     else:
-        lines.append(f"Holds (CE {ce}): none")
+        lines.append(f"Holds (filter: {scope}): none")
     lines.append(f"Source: {FSS_SITE}")
     return _trim("\n".join(lines))
 
@@ -465,7 +509,7 @@ async def _rankings_async(args: Dict[str, Any]) -> str:
     if args.get("run") and not run:
         return "fss_stats error: unknown run"
 
-    ce = ce_aggregates.normalize_ce(args.get("ce_display"))
+    ce = _normalize_fss_ce(args.get("ce_display"))
     country = str(args.get("country") or "").strip() or None
     data = await _fss_cog().get_stats_data(
         date=snapshot,
@@ -485,7 +529,7 @@ async def _rankings_async(args: Dict[str, Any]) -> str:
     sum_counts = data.get("sum_counts") or 1
     limit = _rank_limit(args.get("limit"))
     lines = [
-        f"FastSnakeStats rankings ({data.get('date') or snapshot or 'current'}, CE {ce})",
+        f"FastSnakeStats rankings ({data.get('date') or snapshot or 'current'}, filter: {_ce_scope_label(ce)})",
         f"Categories: {total_categories}",
     ]
     label = data.get("filter_label")
@@ -520,7 +564,7 @@ async def _leaderboard_async(args: Dict[str, Any]) -> str:
     if snapshot and not await github_cache_fetcher.is_date_available(snapshot):
         return f"fss_stats error: date {snapshot} is not available"
 
-    ce = ce_aggregates.normalize_ce(args.get("ce_display"))
+    ce = _normalize_fss_ce(args.get("ce_display"))
     data = await _fss_cog().get_leaderboards_data(apples, speed, size, snapshot, ce)
     if not data:
         return "fss_stats error: leaderboard unavailable for those settings"
@@ -529,7 +573,7 @@ async def _leaderboard_async(args: Dict[str, Any]) -> str:
         (
             f"FastSnakeStats leaderboard: {data.get('apple_amount')} • "
             f"{data.get('speed')} • {data.get('size')} "
-            f"({data.get('date') or snapshot or 'current'}, CE {data.get('ce_display') or ce})"
+            f"({data.get('date') or snapshot or 'current'}, filter: {_ce_scope_label(ce)})"
         )
     ]
     rows = data.get("rows") or []
@@ -658,7 +702,7 @@ async def _compare_async(
     if not world_records:
         return "fss_compare error: could not load world records"
 
-    ce = ce_aggregates.normalize_ce(ce_display)
+    ce = _normalize_fss_ce(ce_display)
     world_records = {
         key: runs
         for key, runs in world_records.items()
@@ -680,7 +724,7 @@ async def _compare_async(
     when = snapshot or await github_cache_fetcher.get_most_recent_date() or "current"
     lines = [
         f"FastSnakeStats compare: {name_a} vs {name_b}",
-        f"Date: {when} (CE {ce})",
+        f"Date: {when} (filter: {_ce_scope_label(ce)})",
         f"{name_a}: {count_a} WRs ({pct_a:.2f}%)",
         f"{name_b}: {count_b} WRs ({pct_b:.2f}%)",
         f"Unique {name_a}: {len(only_a)} · Unique {name_b}: {len(only_b)} · Shared/tied: {len(shared)}",
@@ -710,7 +754,7 @@ async def _career_async(player: str, tied: Optional[str], ce_display: Optional[s
     if not name:
         return "fss_career error: missing player name"
     resolved, matches = await _resolve_player_name(name)
-    ce = ce_aggregates.normalize_ce(ce_display)
+    ce = _normalize_fss_ce(ce_display)
     tied_mode = _tied_mode(tied)
     rows = await _fss_cog()._get_career_rows(ce)
     if rows is None:
@@ -731,7 +775,7 @@ async def _career_async(player: str, tied: Optional[str], ce_display: Optional[s
         return f"fss_career error: no career data for '{name}'.{hint}"
 
     cog = _fss_cog()
-    lines = [f"FastSnakeStats career (CE {ce}, {tied_mode} holds):"]
+    lines = [f"FastSnakeStats career (filter: {_ce_scope_label(ce)}, {tied_mode} holds):"]
     for row in chosen[:3]:
         metrics = cog._career_metrics(row, tied_mode)
         player_name = row.get("playerName") or resolved
@@ -785,7 +829,7 @@ async def _unheld_async(args: Dict[str, Any]) -> str:
     if unheld_data is None:
         return "fss_unheld error: unheld categories unavailable"
 
-    ce = ce_aggregates.normalize_ce(args.get("ce_display"))
+    ce = _normalize_fss_ce(args.get("ce_display"))
     rows = _fss_cog()._filter_category_rows(
         unheld_data.get("rows") or [],
         game_mode=mode,
@@ -797,7 +841,7 @@ async def _unheld_async(args: Dict[str, Any]) -> str:
     )
     limit = _hold_limit(args.get("limit"), UNHELD_LIMIT_DEFAULT, UNHELD_LIMIT_MAX)
     lines = [
-        f"FastSnakeStats unheld categories (CE {ce}, easiest first)",
+        f"FastSnakeStats unheld categories (filter: {_ce_scope_label(ce)}, easiest first)",
         f"Total unheld: {unheld_data.get('total', len(unheld_data.get('rows') or []))}",
         f"Matching: {len(rows)}",
     ]

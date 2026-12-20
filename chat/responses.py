@@ -241,7 +241,8 @@ TF2Llama made Mod Loader, level editor, and mouse mod.
 Schnippi coil: Hamiltonian HS coil named after Schnippi. Carrot Coil named after TheEpicCarrot7. Tail hug: HS obstacle avoidance.
 Commands use ce_display Off/Mix/Only (default Off). /record /player /career /compare /unheld /leaderboards /stats and related FastSnakeStats commands. /caption, /wallall, pattern <grid>, /random-images. Admin: /llm-status, /llm-bench, /sync-icons. Owner: /update.
 Chat: @PuddingBot <message>; clear context; gif <emotion>; roll dice.
-WR site: https://stats.googlesnakemods.com/ (FastSnakeStats). Live FSS tools only; never invent."""
+WR site: https://stats.googlesnakemods.com/ (FastSnakeStats). Live FSS tools only; never invent.
+FSS Mix, No CE, and CE are leaderboard filters (base+CE, base only, CE only), never game categories."""
 HISTORY_KEEP = 8
 
 
