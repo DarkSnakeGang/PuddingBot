@@ -4,7 +4,7 @@ The Discord process stays up while this module, on a background thread, frees th
 old Ollama files and leftover Qwen3-8B/Qwen4 weights, checks that the requested quant fits
 RAM and disk, downloads it with resume, and starts llama-server bound to
 127.0.0.1. Nothing here runs at import time. The default is official Qwen3-4B
-Q5_K_M. A different quant is used only when LLM_QUANT names one, and a quant
+Q4_K_M. A different quant is used only when LLM_QUANT names one, and a quant
 that does not fit is not replaced by another.
 """
 
@@ -31,7 +31,7 @@ GiB = 1024 ** 3
 # Dense weights, so resident bytes match the download.
 OFFICIAL_REPO = "https://huggingface.co/Qwen/Qwen3-4B-GGUF/resolve/main/"
 DEFAULT_MODEL = "Qwen3-4B"
-DEFAULT_QUANT = "Q5_K_M"
+DEFAULT_QUANT = "Q4_K_M"
 QWEN3_4B_Q4_K_M_BYTES = 2497280256
 QWEN3_4B_Q5_K_M_BYTES = 2889513184
 LLAMA_RELEASE = os.getenv("LLM_LLAMA_RELEASE", "b13132")
@@ -92,8 +92,8 @@ def _qwen3_quant(name: str, size: int) -> Quant:
 
 # Default first. The others are explicit LLM_QUANT overrides only.
 QUANTS: Tuple[Quant, ...] = (
-    _qwen3_quant("Q5_K_M", QWEN3_4B_Q5_K_M_BYTES),
     _qwen3_quant("Q4_K_M", QWEN3_4B_Q4_K_M_BYTES),
+    _qwen3_quant("Q5_K_M", QWEN3_4B_Q5_K_M_BYTES),
     _qwen3_quant("Q5_0", 2823710976),
     _qwen3_quant("Q6_K", 3306260704),
     _qwen3_quant("Q8_0", 4280404704),
@@ -1136,14 +1136,8 @@ def server_command(binary: Path, model: Path, port: int, threads: int, ctx: int,
         "20",
         "--presence-penalty",
         "1.5" if iq else ("0.0" if thinking else "0.5"),
-        "--flash-attn",
-        "on",
         "--cache-reuse",
         "256",
-        "-ctk",
-        "q8_0",
-        "-ctv",
-        "q8_0",
         "--alias",
         MODEL_ALIAS,
     ]
@@ -1160,6 +1154,7 @@ def build_chat_payload(
     tools: Optional[Sequence[Dict[str, Any]]],
     effort: str,
     max_tokens: int,
+    tool_choice: Optional[str] = None,
 ) -> Dict[str, Any]:
     thinking = effort != "off"
     copied = [dict(message) for message in messages]
@@ -1186,7 +1181,8 @@ def build_chat_payload(
     }
     if tools:
         payload["tools"] = list(tools)
-        payload["tool_choice"] = "auto"
+        choice = (tool_choice or "auto").strip() or "auto"
+        payload["tool_choice"] = choice
     return payload
 
 
@@ -1384,12 +1380,19 @@ def chat_completion(
     messages: Sequence[Dict[str, Any]],
     tools: Optional[Sequence[Dict[str, Any]]] = None,
     timeout: int = 600,
+    tool_choice: Optional[str] = None,
 ) -> Dict[str, Any]:
     recover_if_healthy()
     state, detail = get_status()
     if state != "ready":
         raise LLMError(detail or "model is not ready", kind="not_ready")
-    payload = build_chat_payload(messages, tools, reasoning_effort(), max_output_tokens())
+    payload = build_chat_payload(
+        messages,
+        tools,
+        reasoning_effort(),
+        max_output_tokens(),
+        tool_choice=tool_choice,
+    )
     try:
         return _post_chat(payload, timeout)
     except LLMError as exc:

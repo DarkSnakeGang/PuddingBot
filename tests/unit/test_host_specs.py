@@ -353,7 +353,7 @@ def test_llm_status_text_includes_specs_weights_and_startup_error(tmp_path, monk
 
 def test_model_selection_module_is_unchanged_by_status_helpers():
     source = Path(llm_host.__file__).read_text(encoding="utf-8")
-    assert 'DEFAULT_QUANT = "Q5_K_M"' in source
+    assert 'DEFAULT_QUANT = "Q4_K_M"' in source
     assert "Qwen/Qwen3-4B-GGUF" in source
     assert "def purge_old_llm" in source
     assert "def choose_quant" in source

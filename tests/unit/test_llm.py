@@ -61,18 +61,18 @@ def _choose(**overrides):
 
 
 def test_catalog_shard_sizes_add_up():
-    default = llm_host.quant_by_name("Q5_K_M")
+    default = llm_host.quant_by_name("Q4_K_M")
     assert default is llm_host.QUANTS[0]
-    assert llm_host.DEFAULT_QUANT == "Q5_K_M"
-    assert default.download == 2889513184
+    assert llm_host.DEFAULT_QUANT == "Q4_K_M"
+    assert default.download == 2497280256
     assert default.resident == default.download
     assert len(default.shards) == 1
-    assert default.shards[0].name == "Qwen3-4B-Q5_K_M.gguf"
+    assert default.shards[0].name == "Qwen3-4B-Q4_K_M.gguf"
     assert "Qwen/Qwen3-4B-GGUF" in default.repo
-    q4 = llm_host.quant_by_name("Q4_K_M")
-    assert q4 is not None
-    assert q4.download == 2497280256
-    assert q4.shards[0].name == "Qwen3-4B-Q4_K_M.gguf"
+    q5 = llm_host.quant_by_name("Q5_K_M")
+    assert q5 is not None
+    assert q5.download == 2889513184
+    assert q5.shards[0].name == "Qwen3-4B-Q5_K_M.gguf"
     for quant in llm_host.QUANTS:
         assert sum(shard.size for shard in quant.shards) == quant.download
         assert quant.resident == quant.download
@@ -86,12 +86,12 @@ def test_default_quant_fits_sixteen_gib_and_refuses_tiny_hosts():
     assert chosen.resident + RESERVE <= 16 * GiB
     assert chosen.resident + RESERVE > 4 * GiB
     fits = _choose(mem_total=16 * GiB, disk_free=40 * GiB)
-    assert fits.quant.name == "Q5_K_M"
+    assert fits.quant.name == "Q4_K_M"
     # A much larger host still stays on the default. There is no upgrade ladder.
-    assert _choose(mem_total=64 * GiB, disk_free=80 * GiB).quant.name == "Q5_K_M"
+    assert _choose(mem_total=64 * GiB, disk_free=80 * GiB).quant.name == "Q4_K_M"
     refused = _choose(mem_total=4 * GiB, disk_free=40 * GiB)
     assert refused.quant is None
-    assert "Q5_K_M" in refused.reason
+    assert "Q4_K_M" in refused.reason
     assert "Nothing was downloaded" in refused.reason
     tight_disk = _choose(mem_total=16 * GiB, disk_free=2 * GiB)
     assert tight_disk.quant is None
@@ -116,20 +116,20 @@ def test_forced_quant_does_not_fall_back_or_upgrade():
 
 
 def test_finished_download_does_not_need_spare_disk():
-    chosen = llm_host.quant_by_name("Q5_K_M")
-    decision = _choose(mem_total=16 * GiB, disk_free=0, on_disk={"Q5_K_M": chosen.download})
-    assert decision.quant.name == "Q5_K_M"
+    chosen = llm_host.quant_by_name("Q4_K_M")
+    decision = _choose(mem_total=16 * GiB, disk_free=0, on_disk={"Q4_K_M": chosen.download})
+    assert decision.quant.name == "Q4_K_M"
 
 
 def test_other_quant_files_count_as_reclaimable_space():
-    chosen = llm_host.quant_by_name("Q5_K_M")
+    chosen = llm_host.quant_by_name("Q4_K_M")
     decision = _choose(
         mem_total=16 * GiB,
         disk_free=MARGIN,
-        on_disk={"Q5_K_M": 0},
+        on_disk={"Q4_K_M": 0},
         reclaimable=chosen.download,
     )
-    assert decision.quant.name == "Q5_K_M"
+    assert decision.quant.name == "Q4_K_M"
 
 
 def test_prepare_deletes_other_quants_and_keeps_state(tmp_path):
@@ -162,26 +162,26 @@ def test_prepare_deletes_other_quants_and_keeps_state(tmp_path):
     assert state.read_text() == "{}"
 
 
-def test_default_q5_cleanup_removes_stale_q4_gguf(tmp_path):
-    q4 = llm_host.quant_by_name("Q4_K_M")
-    q5 = llm_host.quant_by_name(llm_host.DEFAULT_QUANT)
-    stale = tmp_path / q4.shards[0].name
+def test_default_q4_cleanup_removes_stale_q5_gguf(tmp_path):
+    q5 = llm_host.quant_by_name("Q5_K_M")
+    q4 = llm_host.quant_by_name(llm_host.DEFAULT_QUANT)
+    stale = tmp_path / q5.shards[0].name
     stale.write_bytes(b"q" * 4096)
-    stale_partial = tmp_path / (q4.shards[0].name + ".partial")
-    stale_partial.write_bytes(b"partial-q4")
-    keep = tmp_path / q5.shards[0].name
-    keep.write_bytes(b"keep-q5")
-    keep_partial = tmp_path / (q5.shards[0].name + ".partial")
-    keep_partial.write_bytes(b"resume-q5")
+    stale_partial = tmp_path / (q5.shards[0].name + ".partial")
+    stale_partial.write_bytes(b"partial-q5")
+    keep = tmp_path / q4.shards[0].name
+    keep.write_bytes(b"keep-q4")
+    keep_partial = tmp_path / (q4.shards[0].name + ".partial")
+    keep_partial.write_bytes(b"resume-q4")
     notes = tmp_path / "notes.txt"
     notes.write_text("leave this")
-    decision = llm_host.Decision(quant=q5, reason="")
+    decision = llm_host.Decision(quant=q4, reason="")
     freed = llm_host.prepare_model_files(tmp_path, decision)
     assert freed >= 4096
     assert not stale.exists()
     assert not stale_partial.exists()
-    assert keep.read_bytes() == b"keep-q5"
-    assert keep_partial.read_bytes() == b"resume-q5"
+    assert keep.read_bytes() == b"keep-q4"
+    assert keep_partial.read_bytes() == b"resume-q4"
     assert notes.read_text() == "leave this"
 
 
@@ -354,10 +354,10 @@ def test_server_command_keeps_thinking_off_on_cpu():
     assert command[command.index("--alias") + 1] == "qwen3"
     assert command[command.index("--temp") + 1] == "0.4"
     assert command[command.index("--presence-penalty") + 1] == "0.5"
-    assert command[command.index("--flash-attn") + 1] == "on"
+    assert "--flash-attn" not in command
     assert command[command.index("--cache-reuse") + 1] == "256"
-    assert command[command.index("-ctk") + 1] == "q8_0"
-    assert command[command.index("-ctv") + 1] == "q8_0"
+    assert "-ctk" not in command
+    assert "-ctv" not in command
     assert "--mlock" not in command
     assert "--min-p" not in command
     thinking = llm_host.server_command(Path("llama-server"), Path("model.gguf"), 18080, 4, 4096, "low")
@@ -366,7 +366,9 @@ def test_server_command_keeps_thinking_off_on_cpu():
     assert thinking[thinking.index("--reasoning-budget") + 1] == "-1"
     assert thinking[thinking.index("--temp") + 1] == "1.0"
     assert thinking[thinking.index("--presence-penalty") + 1] == "0.0"
-    assert thinking[thinking.index("--flash-attn") + 1] == "on"
+    assert "--flash-attn" not in thinking
+    assert "-ctk" not in thinking
+    assert "-ctv" not in thinking
 
 
 def test_chat_payload_disables_thinking_and_offers_tools():
@@ -466,7 +468,7 @@ def test_prompt_asks_the_model_to_call_tools():
 
 def test_system_prompt_stays_compact_and_keeps_key_facts():
     text = clear_context()[0]["content"]
-    assert 4000 <= len(text) <= 5780
+    assert 2500 <= len(text) <= 3600
     for needle in (
         "web_search",
         "fetch_page",
@@ -505,6 +507,8 @@ def test_system_prompt_stays_compact_and_keeps_key_facts():
         "Classic 25 Apples (1 Apple, Normal speed, Standard size)",
         "fss_record(mode,run,apples?,speed?,size?,date?)",
         "MUST call fss_record not fss_player",
+        "always call fss_player or fss_career before saying you don't know them",
+        "never claim someone isn't in the WR database without checking",
     ):
         assert needle in text
     assert "SpaceDoge" not in text
@@ -1469,7 +1473,7 @@ def test_llm_bench_formats_cold_and_warm_pass(monkeypatch):
         "fss_unheld",
     ]
     assert "Qwen3-4B" in text
-    assert "Q5_K_M" in text
+    assert "Q4_K_M" in text
     assert "Turn 1: 18.42s wall" in text
     assert "prompt 2104 tok (0 cached) at 38.2 tok/s" in text
     assert "gen 72 tok at 7.1 tok/s" in text
@@ -1487,7 +1491,7 @@ def test_llm_bench_slow_verdict_when_turn1_exceeds_sixty(monkeypatch):
     assert verdict_for(60.0, "Qwen3-8B") == "SLOW (>60s) — consider Qwen3-4B"
     report = format_bench_report(
         "Qwen3-4B",
-        "Q5_K_M",
+        "Q4_K_M",
         {"wall_s": 71.5, "cache_n": 0, "prompt_n": 2000, "prompt_per_second": 30.0, "predicted_n": 80, "predicted_per_second": 5.0},
         {"wall_s": 12.0, "cache_n": 1900, "prompt_n": 40, "prompt_per_second": 180.0, "predicted_n": 30, "predicted_per_second": 5.2},
     )
@@ -2378,3 +2382,310 @@ def test_fss_compare_career_and_unheld_format_mocked_data(monkeypatch):
     assert bad_tier.startswith("fss_unheld error:")
     unknown = gpt.fss_unheld(tier="Nope")
     assert "unknown tier" in unknown
+
+
+def test_strip_sources_from_conversation_history():
+    from chat.responses import strip_sources_for_history
+
+    reply = (
+        "Classic 25 Apples (1 Apple, Normal speed, Standard size) WR: moterstorm — "
+        "26s 595ms, set on 2024-04-01.\n\n"
+        "Sources:\n"
+        "- https://www.speedrun.com/snake_game/runs/mrvnne4z\n"
+        "- https://stats.googlesnakemods.com/"
+    )
+    stored = strip_sources_for_history(reply)
+    assert "Sources:" not in stored
+    assert "speedrun.com" not in stored
+    assert "stats.googlesnakemods.com" not in stored
+    assert "moterstorm" in stored
+    assert "26s 595ms" in stored
+    assert strip_sources_for_history("Wall mode adds walls.") == "Wall mode adds walls."
+
+
+def test_history_saves_assistant_reply_without_sources(monkeypatch):
+    from chat.responses import conversation_history
+
+    def chat(messages, status_notify=None):
+        return (
+            "Classic 25 Apples WR: moterstorm — 26s 595ms.\n\n"
+            "Sources:\n- https://www.speedrun.com/snake_game/runs/mrvnne4z"
+        )
+
+    monkeypatch.setattr(gpt, "chat_with_gpt", chat)
+    conversation_history.pop("hist-user", None)
+    text = get_response("<@1210325027023753307> who has classic 25?", user="hist-user")
+    assert "Sources:" in text
+    stored = conversation_history["hist-user"][-1]["content"]
+    assert "Sources:" not in stored
+    assert "speedrun.com" not in stored
+    assert "moterstorm" in stored
+    conversation_history.pop("hist-user", None)
+
+
+def test_fss_query_and_unverified_wr_detectors():
+    assert gpt.looks_like_fss_query("who has wall 25")
+    assert gpt.looks_like_fss_query("who has classic 25?")
+    assert gpt.looks_like_fss_query("classic 25 wr")
+    assert gpt.looks_like_fss_query("compare Alice and Bob")
+    assert gpt.looks_like_fss_query("unheld records")
+    assert not gpt.looks_like_fss_query("what is wall mode?")
+    assert not gpt.looks_like_fss_query("who are you?")
+    hallucinated = (
+        "Wall 25 WR: moterstorm — 27s 963ms, set on 2024-04-01. "
+        "https://www.speedrun.com/snake_game/runs/279v252z"
+    )
+    assert gpt.looks_like_unverified_wr_reply(hallucinated)
+    assert gpt.needs_fss_tool_retry(
+        [{"role": "user", "content": "who has wall 25"}],
+        hallucinated,
+    )
+    assert not gpt.looks_like_unverified_wr_reply("Wall mode adds walls.")
+
+
+def _fss_record_call(mode, run):
+    return {
+        "role": "assistant",
+        "content": "",
+        "tool_calls": [
+            {
+                "id": f"call_{mode}_{run}",
+                "type": "function",
+                "function": {
+                    "name": "fss_record",
+                    "arguments": json.dumps({"mode": mode, "run": run}),
+                },
+            }
+        ],
+    }
+
+
+def test_guardrail_retries_turn_two_tool_skip(monkeypatch):
+    from chat.responses import clear_context, conversation_history, strip_sources_for_history
+
+    llm_host.set_status("ready", "test")
+    gpt.reset_chat_queue()
+    calls = []
+    record_calls = []
+
+    def latest_question(messages):
+        for message in reversed(messages):
+            if message.get("role") != "user":
+                continue
+            content = str(message.get("content") or "")
+            if content == gpt.FSS_RETRY_REMINDER:
+                continue
+            return content
+        return ""
+
+    def complete(messages, tools=None, timeout=None, tool_choice=None):
+        calls.append(
+            {
+                "tool_choice": tool_choice,
+                "last": messages[-1],
+                "tools": tools,
+            }
+        )
+        question = latest_question(messages)
+        has_tool = any(message.get("role") == "tool" for message in messages)
+        if "classic 25" in question and not has_tool:
+            return _fss_record_call("Classic", "25")
+        if "classic 25" in question and has_tool:
+            return {
+                "role": "assistant",
+                "content": (
+                    "Classic 25 Apples (1 Apple, Normal speed, Standard size) WR: "
+                    "moterstorm — 26s 595ms, set on 2024-04-01."
+                ),
+            }
+        if "wall 25" in question and not has_tool:
+            if tool_choice == "required" or any(
+                str(message.get("content") or "") == gpt.FSS_RETRY_REMINDER
+                for message in messages
+            ):
+                return _fss_record_call("Wall", "25")
+            return {
+                "role": "assistant",
+                "content": (
+                    "Wall 25 Apples WR: moterstorm — 27s 963ms, set on 2024-04-01.\n"
+                    "https://www.speedrun.com/snake_game/runs/279v252z"
+                ),
+            }
+        if "wall 25" in question and has_tool:
+            return {
+                "role": "assistant",
+                "content": "Wall 25 Apples WR: RealHolder — 28s 100ms, set on 2025-01-02.",
+            }
+        raise AssertionError(f"unexpected completion: {question!r} choice={tool_choice}")
+
+    def record(mode, apples=None, speed=None, size=None, run=None, date=None):
+        record_calls.append({"mode": mode, "run": run, "apples": apples, "speed": speed, "size": size})
+        holder = "moterstorm" if str(mode).lower() == "classic" else "RealHolder"
+        time = "26s 595ms" if holder == "moterstorm" else "28s 100ms"
+        return (
+            f"FastSnakeStats WR\nHolder: {holder}\nTime: {time}\n"
+            "Source: https://www.speedrun.com/snake_game/run/realwall"
+        )
+
+    monkeypatch.setattr(llm_host, "chat_completion", complete)
+    monkeypatch.setattr(gpt, "fss_record", record)
+
+    history = []
+    turn1_messages = clear_context() + [{"role": "user", "content": "who has classic 25?"}]
+    turn1 = gpt.chat_with_gpt(turn1_messages)
+    assert "moterstorm" in turn1
+    history.append({"role": "user", "content": "who has classic 25?"})
+    history.append({"role": "assistant", "content": strip_sources_for_history(turn1)})
+    assert "Sources:" not in history[-1]["content"]
+
+    turn2_messages = clear_context() + history + [{"role": "user", "content": "who has wall 25"}]
+    turn2 = gpt.chat_with_gpt(turn2_messages)
+    assert "RealHolder" in turn2
+    assert "27s 963ms" not in turn2
+    assert "279v252z" not in turn2
+    assert any(item["mode"] == "Wall" and str(item["run"]) in ("25", "25 Apples") for item in record_calls)
+    assert any(call["tool_choice"] == "required" for call in calls)
+    conversation_history.pop("guard-user", None)
+
+
+def test_guardrail_refuses_unverified_wr_after_failed_retry(monkeypatch):
+    llm_host.set_status("ready", "test")
+    gpt.reset_chat_queue()
+
+    def complete(messages, tools=None, timeout=None, tool_choice=None):
+        return {
+            "role": "assistant",
+            "content": (
+                "Wall 25 WR: moterstorm — 27s 963ms, set on 2024-04-01. "
+                "https://www.speedrun.com/snake_game/runs/279v252z"
+            ),
+        }
+
+    monkeypatch.setattr(llm_host, "chat_completion", complete)
+    reply = gpt.chat_with_gpt([{"role": "user", "content": "who has wall 25"}])
+    assert reply == gpt.FSS_UNVERIFIED_REPLY
+    assert "279v252z" not in reply
+    assert "moterstorm" not in reply
+    assert "speedrun.com" not in reply
+
+
+def test_tool_choice_required_falls_back_when_rejected(monkeypatch):
+    llm_host.set_status("ready", "test")
+    gpt.reset_chat_queue()
+    seen = []
+
+    def complete(messages, tools=None, timeout=None, tool_choice=None):
+        seen.append(tool_choice)
+        if tool_choice == "required":
+            raise llm_host.LLMError("bad tool_choice", kind="http", status_code=400)
+        if any(message.get("role") == "tool" for message in messages):
+            return {"role": "assistant", "content": "Wall 25 WR: RealHolder — 28s 100ms."}
+        if gpt.FSS_RETRY_REMINDER in str(messages[-1].get("content") or ""):
+            return _fss_record_call("Wall", "25")
+        return {
+            "role": "assistant",
+            "content": "Wall 25 WR: moterstorm — 27s 963ms, set on 2024-04-01.",
+        }
+
+    monkeypatch.setattr(llm_host, "chat_completion", complete)
+    monkeypatch.setattr(
+        gpt,
+        "fss_record",
+        lambda *args, **kwargs: "Holder: RealHolder\nTime: 28s 100ms",
+    )
+    reply = gpt.chat_with_gpt([{"role": "user", "content": "who has wall 25"}])
+    assert "RealHolder" in reply
+    assert "required" in seen
+    assert None in seen
+
+
+def test_player_name_guardrail_retries_spacedoge_lookup(monkeypatch):
+    llm_host.set_status("ready", "test")
+    gpt.reset_chat_queue()
+    monkeypatch.setattr(
+        gpt,
+        "cached_fss_player_names",
+        lambda: {"spacedoge": "SpaceDoge", "yarmiplay": "Yarmiplay"},
+    )
+    calls = []
+    player_calls = []
+
+    def complete(messages, tools=None, timeout=None, tool_choice=None):
+        calls.append(tool_choice)
+        if any(message.get("role") == "tool" for message in messages):
+            return {
+                "role": "assistant",
+                "content": "SpaceDoge currently holds 4 world records.",
+            }
+        last = str(messages[-1].get("content") or "")
+        if tool_choice == "required" or gpt.FSS_RETRY_REMINDER in last or "Call fss_player now" in last:
+            return {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [
+                    {
+                        "id": "call_player",
+                        "type": "function",
+                        "function": {
+                            "name": "fss_player",
+                            "arguments": json.dumps({"player": "spacedoge"}),
+                        },
+                    }
+                ],
+            }
+        return {
+            "role": "assistant",
+            "content": (
+                "I don't have any info on a player called 'spacedoge' — "
+                "not in my WR database, not in the community notes I have"
+            ),
+        }
+
+    monkeypatch.setattr(llm_host, "chat_completion", complete)
+    monkeypatch.setattr(
+        gpt,
+        "fss_player",
+        lambda player, date=None, ce_display=None: player_calls.append(player)
+        or "FastSnakeStats player: SpaceDoge\nWR count: 4 total",
+    )
+    reply = gpt.chat_with_gpt([{"role": "user", "content": "how goated is spacedoge"}])
+    assert player_calls == ["spacedoge"]
+    assert "SpaceDoge currently holds 4 world records." in reply
+    assert "don't have any info" not in reply
+    assert "required" in calls
+
+
+def test_player_name_guardrail_does_not_false_trigger_on_normal_chat(monkeypatch):
+    llm_host.set_status("ready", "test")
+    gpt.reset_chat_queue()
+    monkeypatch.setattr(
+        gpt,
+        "cached_fss_player_names",
+        lambda: {"spacedoge": "SpaceDoge", "yarmiplay": "Yarmiplay", "wall": "Wall"},
+    )
+    assert gpt.mentioned_fss_players("how goated is spacedoge") == ["SpaceDoge"]
+    assert gpt.mentioned_fss_players("does Yarmiplay speedrun?") == ["Yarmiplay"]
+    assert gpt.mentioned_fss_players("who are you?") == []
+    assert gpt.mentioned_fss_players("what is wall mode?") == []
+    assert gpt.mentioned_fss_players("nice weather today") == []
+    assert not gpt.needs_fss_tool_retry(
+        [{"role": "user", "content": "who are you?"}],
+        "I am PuddingBot.",
+    )
+    assert not gpt.needs_fss_tool_retry(
+        [{"role": "user", "content": "what is wall mode?"}],
+        "Wall mode adds walls.",
+    )
+    assert gpt.needs_fss_tool_retry(
+        [{"role": "user", "content": "how goated is spacedoge"}],
+        "I don't have any info on a player called 'spacedoge'",
+    )
+
+    def complete(messages, tools=None, timeout=None, tool_choice=None):
+        if tool_choice == "required":
+            raise AssertionError("normal chat must not force a tool retry")
+        return {"role": "assistant", "content": "Wall mode adds walls."}
+
+    monkeypatch.setattr(llm_host, "chat_completion", complete)
+    reply = gpt.chat_with_gpt([{"role": "user", "content": "what is wall mode?"}])
+    assert reply == "Wall mode adds walls."

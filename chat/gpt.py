@@ -9,6 +9,7 @@ import json
 import os
 import re
 import threading
+import time
 import xml.etree.ElementTree as ElementTree
 from collections import deque
 from typing import Any, Callable, Deque, Dict, List, Optional, Tuple
@@ -48,6 +49,173 @@ QUEUE_FULL_MESSAGE = (
     "I'm busy with a few messages right now and the queue is full. "
     "Please try again in a moment."
 )
+FSS_RETRY_REMINDER = (
+    "That draft is unverified. Do not answer FastSnakeStats questions from memory "
+    "or from earlier chat. Call the matching tool now: fss_record for who holds a WR, "
+    "fss_player or fss_career for a named player, fss_compare, fss_unheld, "
+    "or fss_stats. Defaults: 1 Apple, Normal, Standard. Then answer only from the tool result."
+)
+FSS_UNVERIFIED_REPLY = (
+    "I couldn't verify that FastSnakeStats lookup just now, so I won't guess a world record. "
+    "Please ask again in a moment."
+)
+_FSS_MODES = (
+    "classic",
+    "wall",
+    "portal",
+    "cheese",
+    "borderless",
+    "twin",
+    "winged",
+    "yin yang",
+    "yinyang",
+    "key",
+    "sokoban",
+    "poison",
+    "dimension",
+    "minesweeper",
+    "statue",
+    "light",
+    "shield",
+    "arrow",
+    "hotdog",
+    "magnet",
+    "gate",
+    "bridge",
+    "peaceful",
+    "chess",
+    "candy",
+    "burger",
+    "cat",
+    "mexico",
+    "bomb",
+    "temp wall",
+    "ghost",
+)
+_SRC_RUN_URL_RE = re.compile(r"speedrun\.com/snake_game(?:_ce)?/runs?/", re.IGNORECASE)
+_WR_TIME_RE = re.compile(
+    r"\b\d+\s*s(?:ec(?:onds?)?)?\s+\d+\s*ms\b|\b\d{1,2}:\d{2}(?:\.\d+)?\b",
+    re.IGNORECASE,
+)
+_ISO_DATE_RE = re.compile(r"\b20\d{2}-\d{2}-\d{2}\b")
+_FSS_MODE_RE = re.compile(
+    r"\b(?:" + "|".join(re.escape(mode) for mode in _FSS_MODES) + r")\b",
+    re.IGNORECASE,
+)
+_PLAYER_TOKEN_RE = re.compile(r"[A-Za-z0-9_]+")
+_COMMON_CHAT_WORDS = frozenset(
+    {
+        "the",
+        "and",
+        "for",
+        "you",
+        "your",
+        "are",
+        "was",
+        "who",
+        "what",
+        "when",
+        "where",
+        "why",
+        "how",
+        "this",
+        "that",
+        "with",
+        "from",
+        "have",
+        "has",
+        "had",
+        "does",
+        "did",
+        "not",
+        "but",
+        "all",
+        "any",
+        "can",
+        "will",
+        "about",
+        "just",
+        "like",
+        "into",
+        "than",
+        "then",
+        "them",
+        "they",
+        "their",
+        "there",
+        "here",
+        "some",
+        "more",
+        "most",
+        "other",
+        "only",
+        "also",
+        "very",
+        "much",
+        "many",
+        "make",
+        "made",
+        "know",
+        "tell",
+        "please",
+        "thanks",
+        "thank",
+        "hello",
+        "hi",
+        "hey",
+        "yes",
+        "no",
+        "bot",
+        "pudding",
+        "puddingbot",
+        "snake",
+        "google",
+        "mode",
+        "modes",
+        "apple",
+        "apples",
+        "speed",
+        "size",
+        "normal",
+        "standard",
+        "small",
+        "large",
+        "slow",
+        "fast",
+        "record",
+        "records",
+        "player",
+        "players",
+        "world",
+        "best",
+        "good",
+        "goat",
+        "goated",
+        "skill",
+        "speedrun",
+        "speedruns",
+        "speedrunner",
+        "classic",
+        "wall",
+        "portal",
+        "cheese",
+        "twin",
+        "key",
+        "light",
+        "arrow",
+        "gate",
+        "bomb",
+        "dice",
+        "tally",
+        "ghost",
+        "chess",
+        "candy",
+        "burger",
+        "cat",
+        "mexico",
+    }
+)
+_player_name_cache: Dict[str, Any] = {"names": None, "loaded_at": 0.0}
 
 
 def _env_int(name: str, default: int, upper: int) -> int:
@@ -197,12 +365,12 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "web_search",
-            "description": "Search the public web. Returns the top results with title, URL, and snippet.",
+            "description": "Search the public web. Returns title, URL, and snippet.",
             "parameters": {
                 "type": "object",
                 "required": ["query"],
                 "properties": {
-                    "query": {"type": "string", "description": "Search query"},
+                    "query": {"type": "string", "description": "Query"},
                 },
             },
         },
@@ -211,12 +379,12 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "fetch_page",
-            "description": "Fetch a public http(s) page and return readable text, trimmed to fit the reply.",
+            "description": "Fetch a public http(s) page as readable text.",
             "parameters": {
                 "type": "object",
                 "required": ["url"],
                 "properties": {
-                    "url": {"type": "string", "description": "Full http or https URL"},
+                    "url": {"type": "string", "description": "http(s) URL"},
                 },
             },
         },
@@ -226,19 +394,19 @@ TOOLS = [
         "function": {
             "name": "fss_record",
             "description": (
-                "Who holds a Google Snake WR and the time. Use for any who-has-WR question. "
-                "Put 1a in apples, never in date. Defaults: apples='1 Apple', speed='Normal', size='Standard'."
+                "Who holds a Google Snake WR. Use for who-has-WR questions. "
+                "Put 1a in apples, never in date. Defaults: 1 Apple, Normal, Standard."
             ),
             "parameters": {
                 "type": "object",
                 "required": ["mode", "run"],
                 "properties": {
-                    "mode": {"type": "string", "description": "Mode, e.g. Classic"},
+                    "mode": {"type": "string", "description": "Mode, e.g. Classic or Wall"},
                     "run": {"type": "string", "description": "25/50/100/All/HS"},
-                    "apples": {"type": "string", "description": "Optional: 1a/3a/5a/10a/Dice/Bomb/Tally. Default 1 Apple"},
-                    "speed": {"type": "string", "description": "Optional. Default Normal"},
-                    "size": {"type": "string", "description": "Optional. Default Standard"},
-                    "date": {"type": "string", "description": "Optional YYYY-MM-DD only"},
+                    "apples": {"type": "string", "description": "1a/3a/5a/10a/Dice/Bomb/Tally. Default 1 Apple"},
+                    "speed": {"type": "string", "description": "Default Normal"},
+                    "size": {"type": "string", "description": "Default Standard"},
+                    "date": {"type": "string", "description": "YYYY-MM-DD only"},
                 },
             },
         },
@@ -247,7 +415,7 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "fss_player",
-            "description": "Named player WR count and profile. Not for who holds a category WR.",
+            "description": "Named player WR count. Not for who holds a category WR.",
             "parameters": {
                 "type": "object",
                 "required": ["player"],
@@ -268,11 +436,11 @@ TOOLS = [
                 "type": "object",
                 "properties": {
                     "kind": {"type": "string", "description": "rankings|leaderboard"},
-                    "apples": {"type": "string", "description": "Leaderboard count"},
-                    "speed": {"type": "string", "description": "Leaderboard speed"},
-                    "size": {"type": "string", "description": "Leaderboard size"},
-                    "mode": {"type": "string", "description": "Rankings mode"},
-                    "run": {"type": "string", "description": "Rankings run"},
+                    "apples": {"type": "string", "description": "Board apples"},
+                    "speed": {"type": "string", "description": "Board speed"},
+                    "size": {"type": "string", "description": "Board size"},
+                    "mode": {"type": "string", "description": "Mode"},
+                    "run": {"type": "string", "description": "Run"},
                     "date": {"type": "string", "description": "YYYY-MM-DD"},
                     "ce_display": {"type": "string", "description": "Off|Mix|Only"},
                     "country": {"type": "string", "description": "Country"},
@@ -285,15 +453,15 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "fss_compare",
-            "description": "Compare two players' WR counts and unique or shared holds.",
+            "description": "Compare two players' WR counts and holds.",
             "parameters": {
                 "type": "object",
                 "required": ["player_a", "player_b"],
                 "properties": {
-                    "player_a": {"type": "string", "description": "First player name"},
-                    "player_b": {"type": "string", "description": "Second player name"},
-                    "date": {"type": "string", "description": "Optional YYYY-MM-DD"},
-                    "ce_display": {"type": "string", "description": "Off|Mix|Only. Default Off"},
+                    "player_a": {"type": "string", "description": "First player"},
+                    "player_b": {"type": "string", "description": "Second player"},
+                    "date": {"type": "string", "description": "YYYY-MM-DD"},
+                    "ce_display": {"type": "string", "description": "Off|Mix|Only"},
                 },
             },
         },
@@ -302,14 +470,14 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "fss_career",
-            "description": "One player's career WR-days, best hold, and best standing.",
+            "description": "One player's WR-days, best hold, and standing.",
             "parameters": {
                 "type": "object",
                 "required": ["player"],
                 "properties": {
                     "player": {"type": "string", "description": "Player name"},
-                    "tied": {"type": "string", "description": "all|untied|tied. Default all"},
-                    "ce_display": {"type": "string", "description": "Off|Mix|Only. Default Off"},
+                    "tied": {"type": "string", "description": "all|untied|tied"},
+                    "ce_display": {"type": "string", "description": "Off|Mix|Only"},
                 },
             },
         },
@@ -323,12 +491,12 @@ TOOLS = [
                 "type": "object",
                 "properties": {
                     "tier": {"type": "string", "description": "Warmup|Easy|Medium|Hard|Mythic|Lottery|Inhuman"},
-                    "mode": {"type": "string", "description": "Optional mode filter"},
-                    "apples": {"type": "string", "description": "Optional apple count"},
-                    "speed": {"type": "string", "description": "Optional speed"},
-                    "size": {"type": "string", "description": "Optional size"},
-                    "run": {"type": "string", "description": "Optional run mode"},
-                    "ce_display": {"type": "string", "description": "Off|Mix|Only. Default Off"},
+                    "mode": {"type": "string", "description": "Mode filter"},
+                    "apples": {"type": "string", "description": "Apple count"},
+                    "speed": {"type": "string", "description": "Speed"},
+                    "size": {"type": "string", "description": "Size"},
+                    "run": {"type": "string", "description": "Run mode"},
+                    "ce_display": {"type": "string", "description": "Off|Mix|Only"},
                     "limit": {"type": "integer", "description": "Rows, default 10"},
                 },
             },
@@ -761,6 +929,212 @@ def strip_thinking(text: str) -> str:
     return cleaned.strip()
 
 
+def latest_user_text(messages: List[Dict[str, Any]]) -> str:
+    for message in reversed(messages or []):
+        if message.get("role") != "user":
+            continue
+        content = message.get("content")
+        if isinstance(content, str):
+            return content.replace("/no_think", "").strip()
+    return ""
+
+
+def looks_like_fss_query(text: str) -> bool:
+    """True when the latest user message is asking for a live FastSnakeStats lookup."""
+    lowered = re.sub(r"\s+", " ", (text or "").lower()).strip()
+    if not lowered:
+        return False
+    if re.search(r"\b(?:unheld|never[- ]held)\b", lowered):
+        return True
+    if re.search(r"\bcompare\b.+\b(?:and|vs\.?|versus|with)\b", lowered):
+        return True
+    if re.search(r"\b(?:career|wr[- ]days)\b", lowered):
+        return True
+    if re.search(r"\bhow many\b.+\b(?:records?|wrs?)\b", lowered):
+        return True
+    if re.search(
+        r"\b(?:who has|who holds|who owns|holder of|current wr|world records?|\bwrs?\b)\b",
+        lowered,
+    ):
+        return True
+    if re.search(r"\b(?:leaderboards?|rankings?)\b", lowered) and (
+        "snake" in lowered
+        or "record" in lowered
+        or "wr" in lowered
+        or _FSS_MODE_RE.search(lowered)
+    ):
+        return True
+    if _FSS_MODE_RE.search(lowered) and re.search(
+        r"\b(?:25|50|100|all(?: apples)?|hs|high score|record|who)\b",
+        lowered,
+    ):
+        return True
+    return False
+
+
+def looks_like_unverified_wr_reply(text: str) -> bool:
+    """True when a no-tool reply looks like a WR answer or cites a record URL."""
+    raw = text or ""
+    lowered = raw.lower()
+    if _SRC_RUN_URL_RE.search(raw):
+        return True
+    if "stats.googlesnakemods.com" in lowered and (
+        _WR_TIME_RE.search(raw)
+        or _ISO_DATE_RE.search(raw)
+        or re.search(r"\b(?:wr|world record|holder)\b", lowered)
+    ):
+        return True
+    has_time = bool(_WR_TIME_RE.search(raw))
+    has_date = bool(_ISO_DATE_RE.search(raw))
+    has_wr = bool(re.search(r"\b(?:wr|world record|holds? the|holder)\b", lowered))
+    if has_time and (has_date or has_wr):
+        return True
+    if has_wr and has_date:
+        return True
+    return False
+
+
+def _names_from_player_stats(data: Any) -> Dict[str, str]:
+    names: Dict[str, str] = {}
+    players = data.get("players") if isinstance(data, dict) else None
+    if not isinstance(players, list):
+        return names
+    for player in players:
+        if not isinstance(player, dict):
+            continue
+        name = str(player.get("name") or "").strip()
+        if name:
+            names[name.lower()] = name
+    return names
+
+
+def cached_fss_player_names() -> Dict[str, str]:
+    """Lowercased FastSnakeStats player names from the local GitHub cache."""
+    now = time.monotonic()
+    cached = _player_name_cache.get("names")
+    if isinstance(cached, dict) and now - float(_player_name_cache.get("loaded_at") or 0) < 300:
+        return cached
+    names: Dict[str, str] = {}
+    try:
+        from github_cache_fetcher import github_cache_fetcher
+
+        entry = github_cache_fetcher._cache.get("player_stats") or {}
+        names = _names_from_player_stats(entry.get("data"))
+        if not names:
+            from chat.fss_tools import _run_coro
+
+            metadata = _run_coro(github_cache_fetcher.fetch_player_stats_metadata())
+            names = _names_from_player_stats(metadata)
+    except Exception as exc:
+        print(f"[llm] player-name cache unavailable: {type(exc).__name__}")
+        names = cached if isinstance(cached, dict) else {}
+    _player_name_cache["names"] = names
+    _player_name_cache["loaded_at"] = now
+    return names
+
+
+def mentioned_fss_players(text: str) -> List[str]:
+    """Exact case-insensitive player-name hits, skipping short/common chat words."""
+    names = cached_fss_player_names()
+    if not names:
+        return []
+    found: List[str] = []
+    seen = set()
+    lowered = (text or "").lower()
+    for token in _PLAYER_TOKEN_RE.findall(text or ""):
+        key = token.lower()
+        if len(key) < 3 or key in _COMMON_CHAT_WORDS or key in seen:
+            continue
+        match = names.get(key)
+        if match:
+            found.append(match)
+            seen.add(key)
+    for key, original in names.items():
+        if " " not in key or key in seen or key in _COMMON_CHAT_WORDS:
+            continue
+        if re.search(rf"\b{re.escape(key)}\b", lowered):
+            found.append(original)
+            seen.add(key)
+    return found
+
+
+def looks_like_player_claim(reply: str) -> bool:
+    lowered = (reply or "").lower()
+    return bool(
+        re.search(
+            r"\b(?:don't know|do not know|no info|not in (?:my |the )?(?:wr )?database|"
+            r"never heard|isn't in|is not in|doesn't speedrun|does not speedrun|"
+            r"not a speedrunner|world records?|\bwrs?\b|speedrun)\b",
+            lowered,
+        )
+    )
+
+
+def looks_like_player_question(text: str) -> bool:
+    lowered = re.sub(r"\s+", " ", (text or "").lower()).strip()
+    if not lowered:
+        return False
+    return bool(
+        re.search(
+            r"\b(?:how goated|how good|skill|goat|goated|speedruns?|speedrunner|"
+            r"world records?|\bwrs?\b|records?|player|career|holds?)\b",
+            lowered,
+        )
+    )
+
+
+def needs_fss_tool_retry(messages: List[Dict[str, Any]], reply: str) -> bool:
+    """Retry when this turn called no tools and the query or draft is an unverified WR lookup."""
+    if looks_like_unverified_wr_reply(reply):
+        return True
+    user_text = latest_user_text(messages)
+    if looks_like_fss_query(user_text):
+        return True
+    players = mentioned_fss_players(user_text)
+    if players and (looks_like_player_question(user_text) or looks_like_player_claim(reply)):
+        return True
+    return False
+
+
+def named_player_lookup(messages: List[Dict[str, Any]]) -> List[str]:
+    """Player names that need fss_player/fss_career rather than a category WR lookup."""
+    user_text = latest_user_text(messages)
+    players = mentioned_fss_players(user_text)
+    if not players:
+        return []
+    if looks_like_fss_query(user_text) and not looks_like_player_question(user_text):
+        return []
+    if looks_like_player_question(user_text) or not looks_like_fss_query(user_text):
+        return players
+    return players
+
+
+def retry_reminder_for(messages: List[Dict[str, Any]]) -> str:
+    players = named_player_lookup(messages)
+    if players:
+        names = ", ".join(players)
+        return (
+            f"Call fss_player now with player set to {names}. "
+            "Do not call fss_record for a player skill or WR-count question. "
+            "Answer only from that tool result."
+        )
+    return FSS_RETRY_REMINDER
+
+
+def player_tools_satisfied(messages: List[Dict[str, Any]], called_tools: List[str]) -> bool:
+    if not named_player_lookup(messages):
+        return True
+    return any(name in ("fss_player", "fss_career", "fss_compare") for name in called_tools)
+
+
+def _safe_unverified_reply(reply: str) -> str:
+    if looks_like_unverified_wr_reply(reply) or _SRC_RUN_URL_RE.search(reply or ""):
+        return FSS_UNVERIFIED_REPLY
+    if "speedrun.com" in (reply or "").lower():
+        return FSS_UNVERIFIED_REPLY
+    return FSS_UNVERIFIED_REPLY
+
+
 def _clean_reply(text: str) -> str:
     if not text:
         return ""
@@ -812,14 +1186,27 @@ def _notify(status_notify: Optional[Callable[[str], None]], text: str) -> None:
         print(f"[llm] status_notify failed: {exc}")
 
 
-def _complete(messages, tools, timeout: int, retry_timeout: int, status_notify) -> Dict[str, Any]:
+def _complete(
+    messages,
+    tools,
+    timeout: int,
+    retry_timeout: int,
+    status_notify,
+    tool_choice: Optional[str] = None,
+) -> Dict[str, Any]:
+    kwargs = {}
+    if tool_choice:
+        kwargs["tool_choice"] = tool_choice
     try:
-        return llm_host.chat_completion(messages, tools=tools, timeout=timeout)
+        return llm_host.chat_completion(messages, tools=tools, timeout=timeout, **kwargs)
     except llm_host.LLMError as exc:
+        if tool_choice and exc.kind == "http" and exc.status_code == 400:
+            print(f"[llm] tool_choice={tool_choice!r} rejected; retrying with auto")
+            return llm_host.chat_completion(messages, tools=tools, timeout=timeout)
         if exc.kind not in ("timeout", "connection"):
             raise
         _notify(status_notify, "The AI is taking a while - trying one more time, hang on...")
-        return llm_host.chat_completion(messages, tools=tools, timeout=retry_timeout)
+        return llm_host.chat_completion(messages, tools=tools, timeout=retry_timeout, **kwargs)
 
 
 def _generate(messages: List[Dict[str, Any]], status_notify) -> str:
@@ -827,9 +1214,23 @@ def _generate(messages: List[Dict[str, Any]], status_notify) -> str:
     rounds = _env_int("LLM_TOOL_ROUNDS", 3, 8)
     working: List[Dict[str, Any]] = [dict(message) for message in messages]
     tool_chunks: List[str] = []
+    called_tools: List[str] = []
+    skipped_retry_used = False
+    tool_choice: Optional[str] = None
+    turns = 0
+    max_turns = rounds
 
-    for _ in range(rounds):
-        message = _complete(working, TOOLS, timeout, retry_timeout, status_notify)
+    while turns < max_turns:
+        turns += 1
+        message = _complete(
+            working,
+            TOOLS,
+            timeout,
+            retry_timeout,
+            status_notify,
+            tool_choice=tool_choice,
+        )
+        tool_choice = None
         calls = _tool_calls(message)
         content = message.get("content") if isinstance(message.get("content"), str) else ""
         content = strip_thinking(content)
@@ -840,8 +1241,37 @@ def _generate(messages: List[Dict[str, Any]], status_notify) -> str:
         if not calls:
             cleaned = _clean_reply(content)
             if cleaned:
+                if not tool_chunks and needs_fss_tool_retry(messages, cleaned):
+                    if not skipped_retry_used:
+                        skipped_retry_used = True
+                        print("[llm] FSS tool-skip guardrail: retrying with a tool reminder")
+                        if working and working[-1].get("role") == "assistant":
+                            working.pop()
+                        working.append({"role": "user", "content": retry_reminder_for(messages)})
+                        tool_choice = "required"
+                        max_turns += 1
+                        continue
+                    print("[llm] FSS tool-skip guardrail: refusing unverified WR reply")
+                    return _safe_unverified_reply(cleaned)
+                if tool_chunks and not player_tools_satisfied(messages, called_tools):
+                    print("[llm] FSS player guardrail: refusing answer without fss_player/fss_career")
+                    return FSS_UNVERIFIED_REPLY
                 return _with_sources(cleaned, tool_chunks)
             break
+        if named_player_lookup(messages) and not any(
+            call["name"] in ("fss_player", "fss_career", "fss_compare") for call in calls
+        ):
+            if not skipped_retry_used:
+                skipped_retry_used = True
+                print("[llm] FSS player guardrail: retrying for fss_player/fss_career")
+                if working and working[-1].get("role") == "assistant":
+                    working.pop()
+                working.append({"role": "user", "content": retry_reminder_for(messages)})
+                tool_choice = "required"
+                max_turns += 1
+                continue
+            print("[llm] FSS player guardrail: refusing wrong-tool player answer")
+            return FSS_UNVERIFIED_REPLY
         for call in calls:
             if call["name"] == "web_search":
                 _notify(status_notify, "Searching the web...")
@@ -850,6 +1280,7 @@ def _generate(messages: List[Dict[str, Any]], status_notify) -> str:
             elif call["name"] in FSS_TOOL_NAMES:
                 _notify(status_notify, "Checking FastSnakeStats...")
             print(f"[llm] tool {call['name']}({call['arguments']})")
+            called_tools.append(call["name"])
             result = _run_tool(call["name"], call["arguments"])
             tool_chunks.append(result)
             wrapped = _fss_payload(result) if call["name"] in FSS_TOOL_NAMES else _untrusted(result)
@@ -865,6 +1296,10 @@ def _generate(messages: List[Dict[str, Any]], status_notify) -> str:
     message = _complete(working, None, timeout, retry_timeout, status_notify)
     raw = (message.get("content") or "") if isinstance(message.get("content"), str) else ""
     cleaned = _clean_reply(raw)
+    if not tool_chunks and needs_fss_tool_retry(messages, cleaned):
+        return _safe_unverified_reply(cleaned)
+    if not player_tools_satisfied(messages, called_tools):
+        return FSS_UNVERIFIED_REPLY
     return _with_sources(cleaned or "Sorry, I couldn't generate a response right now.", tool_chunks)
 
 
