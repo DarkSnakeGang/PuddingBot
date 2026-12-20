@@ -407,7 +407,7 @@ def test_prompt_asks_the_model_to_call_tools():
 
 def test_system_prompt_stays_compact_and_keeps_key_facts():
     text = clear_context()[0]["content"]
-    assert 4000 <= len(text) <= 5500
+    assert 4000 <= len(text) <= 5600
     for needle in (
         "web_search",
         "fetch_page",
@@ -423,8 +423,20 @@ def test_system_prompt_stays_compact_and_keeps_key_facts():
         "TheEpicCarrot7",
         "235,355,155",
         "TF2Llama",
+        "SpaceDoge",
+        "More Pudding Mod",
+        "RemixUltra",
+        "Fear",
+        "Slot Machine",
+        "Hamilton tour solver",
+        "1a/3a/5a/dice/bomb",
+        "ChessMod by Yarmiplay",
+        "/record",
+        "/player",
     ):
         assert needle in text
+    assert "28s485ms" not in text
+    assert "28.485" not in text
 
 
 def test_max_output_tokens_default_and_env(monkeypatch):
