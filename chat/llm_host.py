@@ -147,11 +147,23 @@ class HostSnapshot:
 
 _lock = threading.Lock()
 _status_lock = threading.Lock()
+_timing_lock = threading.Lock()
 _state = "idle"
 _detail = ""
 _started = False
 _server_proc: Optional[subprocess.Popen] = None
 _signals_installed = False
+_last_timing: Optional[Dict[str, Any]] = None
+
+TIMING_KEYS = (
+    "cache_n",
+    "prompt_n",
+    "prompt_ms",
+    "prompt_per_second",
+    "predicted_n",
+    "predicted_ms",
+    "predicted_per_second",
+)
 
 
 def fmt_bytes(n: int) -> str:
@@ -261,6 +273,134 @@ def user_status_message() -> Optional[str]:
     if state == "loading":
         return "The AI model is loading into memory. Ask again in a bit."
     return "The AI model is warming up. Ask again in a bit."
+
+
+def _as_number(value: Any) -> Optional[float]:
+    if isinstance(value, bool) or value is None:
+        return None
+    if isinstance(value, (int, float)):
+        return float(value)
+    if isinstance(value, str) and value.strip():
+        try:
+            return float(value)
+        except ValueError:
+            return None
+    return None
+
+
+def _as_int(value: Any) -> Optional[int]:
+    number = _as_number(value)
+    if number is None:
+        return None
+    return int(number)
+
+
+def _timings_from_payload(data: Dict[str, Any]) -> Dict[str, Any]:
+    timings = data.get("timings")
+    if isinstance(timings, dict):
+        return timings
+    choices = data.get("choices")
+    if isinstance(choices, list) and choices and isinstance(choices[0], dict):
+        nested = choices[0].get("timings")
+        if isinstance(nested, dict):
+            return nested
+    return {}
+
+
+def snapshot_completion_timing(data: Dict[str, Any], wall_s: float) -> Dict[str, Any]:
+    """Normalize llama-server timings and usage into one snapshot."""
+    timings = _timings_from_payload(data if isinstance(data, dict) else {})
+    usage = data.get("usage") if isinstance(data, dict) and isinstance(data.get("usage"), dict) else {}
+    snap: Dict[str, Any] = {"wall_s": max(0.0, float(wall_s))}
+    for key in TIMING_KEYS:
+        raw = timings.get(key)
+        snap[key] = _as_int(raw) if key.endswith("_n") else _as_number(raw)
+    cache_n = snap["cache_n"]
+    prompt_n = snap["prompt_n"]
+    predicted_n = snap["predicted_n"]
+    prompt_tokens = _as_int(usage.get("prompt_tokens"))
+    completion_tokens = _as_int(usage.get("completion_tokens"))
+    if prompt_n is None and prompt_tokens is not None:
+        cached = cache_n or 0
+        snap["prompt_n"] = max(0, prompt_tokens - cached)
+        prompt_n = snap["prompt_n"]
+    if predicted_n is None and completion_tokens is not None:
+        snap["predicted_n"] = completion_tokens
+        predicted_n = completion_tokens
+    if snap["prompt_per_second"] is None and prompt_n and snap["prompt_ms"]:
+        snap["prompt_per_second"] = prompt_n / (snap["prompt_ms"] / 1000.0)
+    if snap["predicted_per_second"] is None and predicted_n and snap["predicted_ms"]:
+        snap["predicted_per_second"] = predicted_n / (snap["predicted_ms"] / 1000.0)
+    snap["usage"] = {
+        "prompt_tokens": prompt_tokens,
+        "completion_tokens": completion_tokens,
+        "total_tokens": _as_int(usage.get("total_tokens")),
+    }
+    return snap
+
+
+def record_last_timing(snapshot: Dict[str, Any]) -> None:
+    global _last_timing
+    copied = dict(snapshot)
+    usage = copied.get("usage")
+    if isinstance(usage, dict):
+        copied["usage"] = dict(usage)
+    with _timing_lock:
+        _last_timing = copied
+
+
+def get_last_timing() -> Optional[Dict[str, Any]]:
+    """Latest successful /v1/chat/completions wall time and timings, or None."""
+    with _timing_lock:
+        if _last_timing is None:
+            return None
+        copied = dict(_last_timing)
+        usage = copied.get("usage")
+        if isinstance(usage, dict):
+            copied["usage"] = dict(usage)
+        return copied
+
+
+def clear_last_timing() -> None:
+    """Drop the stored snapshot. Tests only."""
+    global _last_timing
+    with _timing_lock:
+        _last_timing = None
+
+
+def _fmt_tok_s(value: Optional[float]) -> str:
+    if value is None:
+        return "?"
+    return f"{value:.1f}"
+
+
+def format_last_reply(timing: Optional[Dict[str, Any]] = None) -> Optional[str]:
+    """One-line Last reply summary for /llm-status, or None when nothing is stored."""
+    snap = timing if timing is not None else get_last_timing()
+    if not snap:
+        return None
+    wall = _as_number(snap.get("wall_s"))
+    wall_text = f"{wall:.2f}s wall" if wall is not None else "wall time unknown"
+    prompt_n = snap.get("prompt_n")
+    cache_n = snap.get("cache_n")
+    predicted_n = snap.get("predicted_n")
+    prompt_text = "prompt tokens unknown"
+    if prompt_n is not None:
+        prompt_text = f"prompt {int(prompt_n)} tok"
+        if cache_n is not None:
+            prompt_text += f" ({int(cache_n)} cached)"
+        if snap.get("prompt_per_second") is not None:
+            prompt_text += f" at {_fmt_tok_s(snap.get('prompt_per_second'))} tok/s"
+    elif cache_n is not None:
+        prompt_text = f"prompt {int(cache_n)} cached"
+    output_text = "output tokens unknown"
+    if predicted_n is not None:
+        output_text = f"output {int(predicted_n)} tok"
+        if snap.get("predicted_per_second") is not None:
+            output_text += f" at {_fmt_tok_s(snap.get('predicted_per_second'))} tok/s"
+    elif snap.get("predicted_per_second") is not None:
+        output_text = f"output {_fmt_tok_s(snap.get('predicted_per_second'))} tok/s"
+    return f"Last reply: {wall_text}, {prompt_text}, {output_text}"
 
 
 def quant_by_name(name: str) -> Optional[Quant]:
@@ -1205,6 +1345,7 @@ def chat_completion(
 
 def _post_chat(payload: Dict[str, Any], timeout: int) -> Dict[str, Any]:
     url = f"http://127.0.0.1:{listen_port()}/v1/chat/completions"
+    started = time.perf_counter()
     try:
         response = requests.post(url, json=payload, timeout=timeout)
     except requests.Timeout as exc:
@@ -1213,6 +1354,7 @@ def _post_chat(payload: Dict[str, Any], timeout: int) -> Dict[str, Any]:
         raise LLMError("could not reach llama-server", kind="connection") from exc
     except requests.RequestException as exc:
         raise LLMError(f"llama-server request failed: {type(exc).__name__}", kind="http") from exc
+    wall_s = time.perf_counter() - started
     if response.status_code >= 400:
         body = (response.text or "")[:400]
         raise LLMError(
@@ -1222,9 +1364,12 @@ def _post_chat(payload: Dict[str, Any], timeout: int) -> Dict[str, Any]:
         )
     try:
         data = response.json()
-        return data["choices"][0]["message"]
+        message = data["choices"][0]["message"]
     except (ValueError, KeyError, IndexError, TypeError) as exc:
         raise LLMError("llama-server returned an unexpected reply", kind="http") from exc
+    if isinstance(data, dict):
+        record_last_timing(snapshot_completion_timing(data, wall_s))
+    return message
 
 
 def _download_quant(directory: Path, quant: Quant, margin: int) -> None:

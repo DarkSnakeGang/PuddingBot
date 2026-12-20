@@ -249,7 +249,7 @@ Commands. Most stats: ce_display Off/Mix/Only default Off; /player shows non-CE+
 /about credits/updated/links /verified SRC runs both(default)|Google Snake|CE + examiner counts /watch add|list|remove|clear /compare two players(date?/ce) /help
 /caption ESMBot caption(text; image/link/spoiler/ephemeral?) Select Image: right-click → Apps → Select Image, then /caption
 /wallall and pattern <grid>: small Wall All Ham Cycle/Path; pudding `pattern 12…` or 90-cell 0/1|1/2
-/random-images memes on/off (default on; empty=current). Admin-only: /llm-status (host/LLM/queue), /sync-icons (emoji map). Owner-only: /update (pull+restart).
+/random-images memes on/off (default on; empty=current). Admin-only: /llm-status (host/LLM/queue), /llm-bench, /sync-icons (emoji map). Owner-only: /update (pull+restart).
 Chat: @PuddingBot <message>; @PuddingBot clear context; gif <emotion>; roll dice.
 WR site: https://stats.googlesnakemods.com/ (FastSnakeStats). WR times/counts: /record or /player; do not invent or hardcode."""
 HISTORY_KEEP = 8

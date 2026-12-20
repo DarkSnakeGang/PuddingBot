@@ -417,6 +417,7 @@ def test_system_prompt_stays_compact_and_keeps_key_facts():
         "<think>",
         "PuddingBot",
         "/llm-status",
+        "/llm-bench",
         "/random-images",
         "https://stats.googlesnakemods.com/",
         "Schnippi",
@@ -1218,3 +1219,288 @@ def test_tool_loop_strips_thinking_before_discord(monkeypatch):
     reply = gpt.chat_with_gpt([{"role": "user", "content": "who are you?"}])
     assert reply == "The bot is ready."
     assert "<think>" not in reply
+
+
+def _timing_payload(**overrides):
+    payload = {
+        "choices": [{"message": {"role": "assistant", "content": "Wall mode adds walls."}}],
+        "usage": {"prompt_tokens": 120, "completion_tokens": 24, "total_tokens": 144},
+        "timings": {
+            "cache_n": 10,
+            "prompt_n": 110,
+            "prompt_ms": 2000.0,
+            "prompt_per_second": 55.0,
+            "predicted_n": 24,
+            "predicted_ms": 3000.0,
+            "predicted_per_second": 8.0,
+        },
+    }
+    payload.update(overrides)
+    return payload
+
+
+def test_chat_completion_records_wall_time_and_timings(monkeypatch):
+    llm_host.set_status("ready", "test")
+    llm_host.clear_last_timing()
+    ticks = iter([50.0, 62.34])
+
+    class _Response:
+        status_code = 200
+        text = ""
+
+        def json(self):
+            return _timing_payload()
+
+    monkeypatch.setattr(llm_host.time, "perf_counter", lambda: next(ticks))
+    monkeypatch.setattr(llm_host.requests, "post", lambda url, json=None, timeout=None: _Response())
+    message = llm_host.chat_completion([{"role": "user", "content": "hi"}], timeout=5)
+    assert message["content"] == "Wall mode adds walls."
+    timing = llm_host.get_last_timing()
+    assert timing is not None
+    assert timing["wall_s"] == pytest.approx(12.34)
+    assert timing["cache_n"] == 10
+    assert timing["prompt_n"] == 110
+    assert timing["prompt_per_second"] == 55.0
+    assert timing["predicted_n"] == 24
+    assert timing["predicted_per_second"] == 8.0
+    assert timing["usage"]["prompt_tokens"] == 120
+    timing["cache_n"] = 999
+    assert llm_host.get_last_timing()["cache_n"] == 10
+    line = llm_host.format_last_reply()
+    assert line.startswith("Last reply:")
+    assert "12.34s wall" in line
+    assert "prompt 110 tok (10 cached) at 55.0 tok/s" in line
+    assert "output 24 tok at 8.0 tok/s" in line
+
+
+def test_usage_fills_missing_token_counts(monkeypatch):
+    llm_host.set_status("ready", "test")
+    llm_host.clear_last_timing()
+
+    class _Response:
+        status_code = 200
+        text = ""
+
+        def json(self):
+            return {
+                "choices": [{"message": {"role": "assistant", "content": "ok"}}],
+                "usage": {"prompt_tokens": 80, "completion_tokens": 12, "total_tokens": 92},
+                "timings": {"cache_n": 20, "prompt_ms": 1000.0, "predicted_ms": 2000.0},
+            }
+
+    monkeypatch.setattr(llm_host.requests, "post", lambda url, json=None, timeout=None: _Response())
+    llm_host.chat_completion([{"role": "user", "content": "hi"}], timeout=5)
+    timing = llm_host.get_last_timing()
+    assert timing["prompt_n"] == 60
+    assert timing["predicted_n"] == 12
+    assert timing["prompt_per_second"] == pytest.approx(60.0)
+    assert timing["predicted_per_second"] == pytest.approx(6.0)
+
+
+def test_llm_status_includes_last_reply_when_timing_exists(tmp_path, monkeypatch):
+    from chat.host_specs import detect_host_specs
+    from chat.llm_status import format_llm_status
+
+    llm_host.clear_last_timing()
+    llm_host.record_last_timing(
+        {
+            "wall_s": 18.42,
+            "cache_n": 120,
+            "prompt_n": 1840,
+            "prompt_ms": 4000.0,
+            "prompt_per_second": 42.1,
+            "predicted_n": 86,
+            "predicted_ms": 10000.0,
+            "predicted_per_second": 8.3,
+            "usage": {"prompt_tokens": 1960, "completion_tokens": 86, "total_tokens": 2046},
+        }
+    )
+    specs = detect_host_specs(
+        app_dir=tmp_path,
+        model_directory=tmp_path,
+    )
+    llm_host.set_status("ready", "Qwen3-8B-Q4_K_M.gguf")
+    text = format_llm_status(specs, health=(True, "healthy"), weights=[])
+    assert "Last reply: 18.42s wall, prompt 1840 tok (120 cached) at 42.1 tok/s, output 86 tok at 8.3 tok/s" in text
+    llm_host.clear_last_timing()
+    bare = format_llm_status(specs, health=(True, "healthy"), weights=[])
+    assert "Last reply:" not in bare
+
+
+def _ready_bench(monkeypatch, timings):
+    from chat.responses import SYSTEM_PROMPT, conversation_history
+
+    llm_host.set_status("ready", "test")
+    gpt.reset_chat_queue()
+    llm_host.clear_last_timing()
+    calls = []
+
+    def complete(messages, tools=None, timeout=None):
+        calls.append({"messages": messages, "tools": tools, "timeout": timeout})
+        snap = dict(timings[len(calls) - 1])
+        llm_host.record_last_timing(snap)
+        return {"role": "assistant", "content": "ok"}
+
+    monkeypatch.setattr(llm_host, "chat_completion", complete)
+    return calls, SYSTEM_PROMPT, conversation_history
+
+
+def test_llm_bench_formats_cold_and_warm_pass(monkeypatch):
+    from chat.llm_bench import TURN1_QUESTION, TURN2_QUESTION, run_llm_bench
+
+    cold = {
+        "wall_s": 18.42,
+        "cache_n": 0,
+        "prompt_n": 2104,
+        "prompt_per_second": 38.2,
+        "predicted_n": 72,
+        "predicted_per_second": 7.1,
+    }
+    warm = {
+        "wall_s": 6.11,
+        "cache_n": 2056,
+        "prompt_n": 48,
+        "prompt_per_second": 210.0,
+        "predicted_n": 41,
+        "predicted_per_second": 7.4,
+    }
+    calls, system_prompt, history = _ready_bench(monkeypatch, [cold, warm])
+    history["keep-me"] = [{"role": "user", "content": "hello"}]
+    before = {user: list(turns) for user, turns in history.items()}
+    text = run_llm_bench()
+    assert {user: list(turns) for user, turns in history.items()} == before
+    history.pop("keep-me", None)
+    assert len(calls) == 2
+    assert calls[0]["messages"][0]["content"] == system_prompt
+    assert calls[0]["messages"][1]["content"] == TURN1_QUESTION
+    assert calls[1]["messages"][0]["content"] == system_prompt
+    assert calls[1]["messages"][1]["content"] == TURN2_QUESTION
+    assert calls[0]["tools"] is not None
+    names = [tool["function"]["name"] for tool in calls[0]["tools"]]
+    assert names == ["web_search", "fetch_page"]
+    assert "Qwen3-8B" in text
+    assert "Q4_K_M" in text
+    assert "Turn 1: 18.42s wall" in text
+    assert "prompt 2104 tok (0 cached) at 38.2 tok/s" in text
+    assert "gen 72 tok at 7.1 tok/s" in text
+    assert "Turn 2 (warm cache): 6.11s wall" in text
+    assert "prompt 48 tok (2056 cached) at 210.0 tok/s" in text
+    assert "PASS (<60s)" in text
+    assert gpt.chat_queue_snapshot()["active"] is False
+
+
+def test_llm_bench_slow_verdict_when_turn1_exceeds_sixty(monkeypatch):
+    from chat.llm_bench import format_bench_report, run_llm_bench, verdict_for
+
+    assert verdict_for(59.99) == "PASS (<60s)"
+    assert verdict_for(60.0) == "SLOW (>60s) — consider Qwen3-4B"
+    report = format_bench_report(
+        "Qwen3-8B",
+        "Q4_K_M",
+        {"wall_s": 71.5, "cache_n": 0, "prompt_n": 2000, "prompt_per_second": 30.0, "predicted_n": 80, "predicted_per_second": 5.0},
+        {"wall_s": 12.0, "cache_n": 1900, "prompt_n": 40, "prompt_per_second": 180.0, "predicted_n": 30, "predicted_per_second": 5.2},
+    )
+    assert "SLOW (>60s) — consider Qwen3-4B" in report
+
+    slow = {
+        "wall_s": 71.5,
+        "cache_n": 0,
+        "prompt_n": 2000,
+        "prompt_per_second": 30.0,
+        "predicted_n": 80,
+        "predicted_per_second": 5.0,
+    }
+    warm = {
+        "wall_s": 12.0,
+        "cache_n": 1900,
+        "prompt_n": 40,
+        "prompt_per_second": 180.0,
+        "predicted_n": 30,
+        "predicted_per_second": 5.2,
+    }
+    _ready_bench(monkeypatch, [slow, warm])
+    text = run_llm_bench()
+    assert "Turn 1: 71.50s wall" in text
+    assert "SLOW (>60s) — consider Qwen3-4B" in text
+    assert "PASS (<60s)" not in text
+
+
+def test_llm_bench_not_ready_returns_without_calling_model(monkeypatch):
+    from chat.llm_bench import run_llm_bench
+
+    llm_host.set_status("loading", "starting llama-server")
+    gpt.reset_chat_queue()
+
+    def boom(*args, **kwargs):
+        raise AssertionError("bench must not call the model while loading")
+
+    monkeypatch.setattr(llm_host, "chat_completion", boom)
+    text = run_llm_bench()
+    assert "loading" in text.lower()
+    assert gpt.chat_queue_snapshot()["active"] is False
+    assert gpt.chat_queue_snapshot()["waiting"] == 0
+
+    llm_host.set_status("downloading", "Q4_K_M shard 1/1, 40%")
+    text = run_llm_bench()
+    assert "downloading" in text.lower()
+    assert "Q4_K_M" in text
+
+
+def test_llm_bench_waits_for_the_chat_queue(monkeypatch):
+    from chat.llm_bench import run_llm_bench
+
+    started = threading.Event()
+    release = threading.Event()
+    bench_started = threading.Event()
+    results = {}
+
+    def complete(messages, tools=None, timeout=None):
+        content = messages[-1]["content"]
+        if content == "A":
+            started.set()
+            assert release.wait(5)
+            return {"role": "assistant", "content": "reply-A"}
+        bench_started.set()
+        llm_host.record_last_timing(
+            {
+                "wall_s": 5.0,
+                "cache_n": 0,
+                "prompt_n": 10,
+                "prompt_per_second": 20.0,
+                "predicted_n": 4,
+                "predicted_per_second": 8.0,
+            }
+        )
+        return {"role": "assistant", "content": "bench"}
+
+    llm_host.set_status("ready", "test")
+    gpt.reset_chat_queue()
+    llm_host.clear_last_timing()
+    monkeypatch.setattr(llm_host, "chat_completion", complete)
+
+    chat_thread = threading.Thread(target=lambda: results.setdefault("chat", gpt.chat_with_gpt(_user("A"))), name="chat-A")
+    bench_thread = threading.Thread(target=lambda: results.setdefault("bench", run_llm_bench()), name="bench")
+    try:
+        chat_thread.start()
+        assert started.wait(2)
+        bench_thread.start()
+        for _ in range(50):
+            if gpt.chat_queue_snapshot()["waiting"] == 1:
+                break
+            threading.Event().wait(0.02)
+        assert gpt.chat_queue_snapshot()["waiting"] == 1
+        assert not bench_started.is_set()
+        release.set()
+        chat_thread.join(5)
+        bench_thread.join(5)
+        assert not chat_thread.is_alive()
+        assert not bench_thread.is_alive()
+    finally:
+        release.set()
+        chat_thread.join(5)
+        bench_thread.join(5)
+        gpt.reset_chat_queue()
+
+    assert results["chat"] == "reply-A"
+    assert "Turn 1:" in results["bench"]
+    assert bench_started.is_set()
