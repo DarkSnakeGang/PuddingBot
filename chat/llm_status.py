@@ -26,7 +26,7 @@ def configured_model() -> Tuple[str, str]:
     quant = os.getenv("LLM_QUANT", "").strip() or llm_host.DEFAULT_QUANT
     if explicit:
         return Path(explicit).name, quant
-    return "Qwen4-35B-A3B", quant
+    return llm_host.DEFAULT_MODEL, quant
 
 
 def llama_server_health(timeout: float = 1.5) -> Tuple[bool, str]:
@@ -124,5 +124,6 @@ def format_llm_status(
 
 
 def collect_llm_status() -> str:
+    llm_host.recover_if_healthy()
     specs = detect_host_specs(model_directory=resolve_model_storage())
     return format_llm_status(specs)

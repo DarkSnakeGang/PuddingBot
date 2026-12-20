@@ -1,10 +1,11 @@
-"""CPU llama.cpp host for Qwen4 GGUF.
+"""CPU llama.cpp host for official Qwen3-8B GGUF.
 
 The Discord process stays up while this module, on a background thread, frees the
-old Ollama files, checks that the requested quant fits RAM and disk, downloads it
-with resume, and starts llama-server bound to 127.0.0.1. Nothing here runs at
-import time. The default is Unsloth UD-IQ2_XXS. A different quant is used only
-when LLM_QUANT names one, and a quant that does not fit is not replaced by another.
+old Ollama files and leftover Qwen4 weights, checks that the requested quant fits
+RAM and disk, downloads it with resume, and starts llama-server bound to
+127.0.0.1. Nothing here runs at import time. The default is official Qwen3-8B
+Q4_K_M. A different quant is used only when LLM_QUANT names one, and a quant
+that does not fit is not replaced by another.
 """
 
 from __future__ import annotations
@@ -25,16 +26,13 @@ import requests
 
 GiB = 1024 ** 3
 
-# Both catalogs are conversions of the official Qwen/Qwen4-35B-A3B weights, not
-# finetunes. Sizes are exact file bytes. Resident bytes exclude the lazy engram
-# (per_layer_token_embd.weight), which stays on disk with --lazy-mode on.
-OFFICIAL_REPO = "https://huggingface.co/ggml-org/Qwen4-35B-A3B-GGUF/resolve/main/"
-UNSLOTH_REPO = "https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/main/"
-# Measured from the GGUF indexes on 2026-12-10. Shard 2 is only the engram
-# (IQ4_NL, 11,520,258,048 tensor bytes). Shard 1 is every other tensor.
-UD_IQ2_XXS_SHARD1 = 11876524128
-UD_IQ2_XXS_SHARD2 = 11520258240
-DEFAULT_QUANT = "UD-IQ2_XXS"
+# Official Qwen/Qwen3-8B-GGUF files. Sizes are exact file bytes from Hugging Face
+# (verified 2026-12-20: resolve URLs return HTTP 302). Dense weights, so resident
+# bytes match the download.
+OFFICIAL_REPO = "https://huggingface.co/Qwen/Qwen3-8B-GGUF/resolve/main/"
+DEFAULT_MODEL = "Qwen3-8B"
+DEFAULT_QUANT = "Q4_K_M"
+QWEN3_8B_Q4_K_M_BYTES = 5027783488
 LLAMA_RELEASE = os.getenv("LLM_LLAMA_RELEASE", "b13132")
 LLAMA_TARBALL = f"llama-{LLAMA_RELEASE}-bin-ubuntu-x64.tar.gz"
 LLAMA_URL = (
@@ -47,7 +45,11 @@ DEFAULT_DISK_MARGIN = 3 * GiB
 DEFAULT_RAM_RESERVE = int(2.5 * GiB)
 DEFAULT_CONTEXT = 4096
 DEFAULT_PORT = 18080
+DEFAULT_LOAD_TIMEOUT = 3600
+DOWNLOAD_CONNECT_TIMEOUT = 60
+DOWNLOAD_STALL_TIMEOUT = 300
 USER_AGENT = "PuddingBot/1.0 (+https://github.com/DarkSnakeGang/PuddingBot)"
+MODEL_ALIAS = "qwen3"
 
 PROTECTED_NAMES = frozenset(
     {
@@ -77,55 +79,22 @@ class Quant:
     repo: str = OFFICIAL_REPO
 
 
+def _qwen3_quant(name: str, size: int) -> Quant:
+    return Quant(
+        name=name,
+        download=size,
+        resident=size,
+        shards=(Shard(f"Qwen3-8B-{name}.gguf", size),),
+    )
+
+
+# Default first. The others are explicit LLM_QUANT overrides only.
 QUANTS: Tuple[Quant, ...] = (
-    Quant(
-        name="UD-IQ2_XXS",
-        download=UD_IQ2_XXS_SHARD1 + UD_IQ2_XXS_SHARD2,
-        resident=UD_IQ2_XXS_SHARD1,
-        repo=UNSLOTH_REPO,
-        shards=(
-            Shard(
-                "Qwen4-35B-A3B-UD-IQ2_XXS-00001-of-00002.gguf",
-                UD_IQ2_XXS_SHARD1,
-                "UD-IQ2_XXS/Qwen4-35B-A3B-UD-IQ2_XXS-00001-of-00002.gguf",
-            ),
-            Shard(
-                "Qwen4-35B-A3B-UD-IQ2_XXS-00002-of-00002.gguf",
-                UD_IQ2_XXS_SHARD2,
-                "UD-IQ2_XXS/Qwen4-35B-A3B-UD-IQ2_XXS-00002-of-00002.gguf",
-            ),
-        ),
-    ),
-    Quant(
-        name="Q8_0",
-        download=49003965856,
-        resident=37472702976,
-        shards=(
-            Shard("Qwen4-35B-A3B-Q8_0-00001-of-00003.gguf", 10948032),
-            Shard("Qwen4-35B-A3B-Q8_0-00002-of-00003.gguf", 42619392576),
-            Shard("Qwen4-35B-A3B-Q8_0-00003-of-00003.gguf", 6373625248),
-        ),
-    ),
-    Quant(
-        name="Q4_K_M",
-        download=32897838496,
-        resident=21366575616,
-        shards=(
-            Shard("Qwen4-35B-A3B-Q4_K_M-00001-of-00003.gguf", 10948032),
-            Shard("Qwen4-35B-A3B-Q4_K_M-00002-of-00003.gguf", 27989660224),
-            Shard("Qwen4-35B-A3B-Q4_K_M-00003-of-00003.gguf", 4897230240),
-        ),
-    ),
-    Quant(
-        name="Q2_K",
-        download=27864673920,
-        resident=16333410816,
-        shards=(
-            Shard("Qwen4-35B-A3B-Q2_K-00001-of-00003.gguf", 10948256),
-            Shard("Qwen4-35B-A3B-Q2_K-00002-of-00003.gguf", 23459811904),
-            Shard("Qwen4-35B-A3B-Q2_K-00003-of-00003.gguf", 4393913760),
-        ),
-    ),
+    _qwen3_quant("Q4_K_M", QWEN3_8B_Q4_K_M_BYTES),
+    _qwen3_quant("Q5_0", 5720761152),
+    _qwen3_quant("Q5_K_M", 5851112224),
+    _qwen3_quant("Q6_K", 6725899040),
+    _qwen3_quant("Q8_0", 8709518112),
 )
 
 OLLAMA_STUB = """#!/bin/sh
@@ -240,8 +209,22 @@ def listen_port() -> int:
 
 
 def thread_count() -> int:
-    n = env_int("LLM_THREADS", os.cpu_count() or 2)
-    return max(1, n)
+    raw = os.getenv("LLM_THREADS", "").strip()
+    if raw:
+        return max(1, env_int("LLM_THREADS", os.cpu_count() or 2))
+    try:
+        from chat.host_specs import detect_host_specs
+
+        usable = detect_host_specs().cpu_usable
+        if usable >= 1:
+            return max(1, int(usable))
+    except Exception:
+        pass
+    return max(1, os.cpu_count() or 2)
+
+
+def load_timeout() -> int:
+    return max(60, env_int("LLM_LOAD_TIMEOUT", DEFAULT_LOAD_TIMEOUT))
 
 
 def max_output_tokens() -> int:
@@ -619,6 +602,29 @@ def quant_bytes_on_disk(directory: Path, quant: Quant) -> int:
     return sum(shard_progress(directory, shard) for shard in quant.shards)
 
 
+def _is_weight_name(name: str) -> bool:
+    return (
+        name.endswith(".gguf")
+        or name.endswith(".gguf.partial")
+        or name.endswith(".gguf.part")
+        or name.endswith(".part")
+        or name.endswith(".tmp")
+    )
+
+
+def _is_managed_weight(name: str) -> bool:
+    return name.startswith("Qwen3-8B-") and _is_weight_name(name)
+
+
+def _is_previous_weight(name: str) -> bool:
+    if name.startswith("Qwen4-35B-A3B-"):
+        return True
+    lowered = name.lower()
+    if lowered.endswith((".partial", ".part", ".tmp", ".download")):
+        return not name.startswith("Qwen3-8B-")
+    return False
+
+
 def managed_gguf_bytes(directory: Path) -> int:
     if not directory.is_dir():
         return 0
@@ -627,8 +633,8 @@ def managed_gguf_bytes(directory: Path) -> int:
         if not path.is_file() or path.is_symlink():
             continue
         name = path.name
-        if name.startswith("Qwen4-35B-A3B-") and (
-            name.endswith(".gguf") or name.endswith(".gguf.partial")
+        if _is_managed_weight(name) or (
+            name.startswith("Qwen4-35B-A3B-") and _is_weight_name(name)
         ):
             total += path.stat().st_size
     return total
@@ -659,11 +665,15 @@ def delete_managed_ggufs(directory: Path, keep: Optional[Iterable[str]] = None) 
         if not path.is_file() or path.is_symlink() or _protected(path):
             continue
         name = path.name
-        if not name.startswith("Qwen4-35B-A3B-"):
+        if not _is_managed_weight(name) and not (
+            name.startswith("Qwen4-35B-A3B-") and _is_weight_name(name)
+        ):
             continue
-        if not (name.endswith(".gguf") or name.endswith(".gguf.partial")):
-            continue
-        plain = name[: -len(".partial")] if name.endswith(".partial") else name
+        plain = name
+        for suffix in (".partial", ".part", ".tmp"):
+            if plain.endswith(suffix):
+                plain = plain[: -len(suffix)]
+                break
         if plain in keep_names:
             continue
         try:
@@ -676,13 +686,37 @@ def delete_managed_ggufs(directory: Path, keep: Optional[Iterable[str]] = None) 
     return freed
 
 
+def purge_previous_model_files(directory: Path) -> int:
+    """Delete leftover Qwen4 weights and stale temp downloads. Keep Qwen3 files."""
+    freed = 0
+    if not directory.is_dir():
+        return 0
+    for path in list(directory.rglob("*")):
+        if not path.is_file() or path.is_symlink() or _protected(path):
+            continue
+        if not _is_previous_weight(path.name):
+            continue
+        try:
+            size = path.stat().st_size
+            path.unlink()
+            freed += size
+            print(f"[llm] removed {path.name} ({fmt_bytes(size)})")
+        except OSError as exc:
+            print(f"[llm] could not remove {path}: {exc}")
+    if freed:
+        print(f"[llm] freed {fmt_bytes(freed)} of leftover Qwen4 weights and temp downloads")
+    else:
+        print("[llm] no leftover Qwen4 weights to remove")
+    return freed
+
+
 def _refusal(quant: Quant, mem_total: int, disk_free: int, margin: int, reserve: int) -> str:
     need_ram = quant.resident + reserve
     need_disk = quant.download + margin
     return (
         "The AI model is not available on this host. "
         f"{quant.name} needs {fmt_bytes(need_ram)} of RAM "
-        f"({fmt_bytes(quant.resident)} of weights with the engram left on disk, "
+        f"({fmt_bytes(quant.resident)} of weights, "
         f"plus {fmt_bytes(reserve)} reserved) and this host has {fmt_bytes(mem_total)}. "
         f"The download needs {fmt_bytes(need_disk)} of free disk "
         f"({fmt_bytes(quant.download)} plus {fmt_bytes(margin)} left over) "
@@ -709,7 +743,7 @@ def choose_quant(
         return Decision(
             quant=None,
             reason=(
-                f"LLM_QUANT={requested} is not a known Qwen4 quant. "
+                f"LLM_QUANT={requested} is not a known Qwen3-8B quant. "
                 "Nothing was downloaded. The rest of the bot keeps running."
             ),
             fallback_from=requested,
@@ -743,7 +777,7 @@ def download_verified(
     *,
     margin: int = 0,
     later_bytes: int = 0,
-    timeout: Tuple[float, float] = (30, 120),
+    timeout: Tuple[float, float] = (DOWNLOAD_CONNECT_TIMEOUT, DOWNLOAD_STALL_TIMEOUT),
     http_get: Optional[Callable[..., Any]] = None,
     disk_free: Optional[Callable[[], int]] = None,
     on_progress: Optional[Callable[[int, int], None]] = None,
@@ -942,10 +976,12 @@ def server_command(binary: Path, model: Path, port: int, threads: int, ctx: int,
         "--load-mode",
         "mmap",
         "--lazy-mode",
-        "on",
+        "off",
         "--no-reasoning-preserve",
         "--reasoning",
         "on" if thinking else "off",
+        "--reasoning-budget",
+        "-1" if thinking else "0",
         "--temp",
         "1.0" if thinking else "0.7",
         "--top-p",
@@ -955,7 +991,7 @@ def server_command(binary: Path, model: Path, port: int, threads: int, ctx: int,
         "--presence-penalty",
         "1.5" if iq or not thinking else "0.0",
         "--alias",
-        "qwen4",
+        MODEL_ALIAS,
     ]
     if iq:
         # Unsloth's sampling for IQ1 and IQ2. The server default min-p is 0.05.
@@ -972,9 +1008,18 @@ def build_chat_payload(
     max_tokens: int,
 ) -> Dict[str, Any]:
     thinking = effort != "off"
+    copied = [dict(message) for message in messages]
+    if not thinking:
+        for index in range(len(copied) - 1, -1, -1):
+            if copied[index].get("role") != "user":
+                continue
+            content = copied[index].get("content")
+            if isinstance(content, str) and "/no_think" not in content:
+                copied[index]["content"] = content.rstrip() + " /no_think"
+            break
     payload: Dict[str, Any] = {
-        "model": "qwen4",
-        "messages": list(messages),
+        "model": MODEL_ALIAS,
+        "messages": copied,
         "temperature": 1.0 if thinking else 0.7,
         "top_p": 0.95 if thinking else 0.8,
         "max_tokens": max_tokens,
@@ -1090,28 +1135,59 @@ def start_server(binary: Path, model: Path) -> subprocess.Popen:
     return proc
 
 
-def wait_until_healthy(port: int, proc: subprocess.Popen, log_path: Path, timeout_s: int = 1200) -> None:
+def server_is_healthy(port: Optional[int] = None, timeout: float = 2) -> bool:
+    url = f"http://127.0.0.1:{port or listen_port()}/health"
+    try:
+        response = requests.get(url, timeout=timeout)
+        return response.status_code == 200
+    except requests.RequestException:
+        return False
+
+
+def recover_if_healthy(detail: str = "") -> bool:
+    """Flip a stuck unavailable/loading state to ready when /health is 200."""
+    state, current = get_status()
+    if state == "ready":
+        return True
+    if not server_is_healthy():
+        return False
+    set_status("ready", detail or current or "llama-server /health")
+    return True
+
+
+def wait_until_healthy(port: int, proc: subprocess.Popen, log_path: Path, timeout_s: Optional[int] = None) -> None:
+    timeout_s = load_timeout() if timeout_s is None else timeout_s
     deadline = time.time() + timeout_s
-    url = f"http://127.0.0.1:{port}/health"
     while time.time() < deadline:
         if proc.poll() is not None:
             tail = _log_tail(log_path)
             raise LLMError(f"llama-server exited early. {tail}".strip(), kind="start")
-        try:
-            response = requests.get(url, timeout=2)
-            if response.status_code == 200:
-                return
-        except requests.RequestException:
-            pass
+        if server_is_healthy(port):
+            return
         time.sleep(2)
-    raise LLMError("timed out waiting for the model to load", kind="start")
+    raise LLMError("timed out waiting for the model to load", kind="still_loading")
+
+
+def watch_until_ready(proc: subprocess.Popen, log_path: Path, model_path: Path) -> None:
+    """Keep waiting after the first load window. Recover if /health later returns 200."""
+    while proc.poll() is None:
+        if server_is_healthy():
+            set_status("ready", str(model_path))
+            return
+        time.sleep(2)
+    tail = _log_tail(log_path)
+    set_status(
+        "unavailable",
+        f"llama-server exited while loading. {tail}".strip(),
+    )
 
 
 def chat_completion(
     messages: Sequence[Dict[str, Any]],
     tools: Optional[Sequence[Dict[str, Any]]] = None,
-    timeout: int = 180,
+    timeout: int = 600,
 ) -> Dict[str, Any]:
+    recover_if_healthy()
     state, detail = get_status()
     if state != "ready":
         raise LLMError(detail or "model is not ready", kind="not_ready")
@@ -1186,6 +1262,9 @@ def _download_quant(directory: Path, quant: Quant, margin: int) -> None:
 
 
 def _boot() -> None:
+    model_path: Optional[Path] = None
+    proc: Optional[subprocess.Popen] = None
+    log_path: Optional[Path] = None
     try:
         directory = model_dir()
         runtime = runtime_dir()
@@ -1198,6 +1277,7 @@ def _boot() -> None:
         home = Path.home()
         pip_cache = Path(os.getenv("PIP_CACHE_DIR", str(home / ".cache" / "pip")))
         purge_old_llm(default_purge_paths(), pip_cache=pip_cache)
+        purge_previous_model_files(directory)
         snapshot = read_host(directory)
         log_host(snapshot)
 
@@ -1231,7 +1311,16 @@ def _boot() -> None:
         set_status("loading", "starting llama-server")
         binary = ensure_binary(runtime)
         proc = start_server(binary, model_path)
-        wait_until_healthy(listen_port(), proc, binary.parent / "llama-server.log")
+        log_path = binary.parent / "llama-server.log"
+        try:
+            wait_until_healthy(listen_port(), proc, log_path)
+        except LLMError as exc:
+            if exc.kind == "still_loading" and proc.poll() is None:
+                print("[llm] load window elapsed; keeping llama-server up and waiting for /health")
+                set_status("loading", "llama-server is still loading on this CPU")
+                watch_until_ready(proc, log_path, model_path)
+                return
+            raise
         set_status("ready", str(model_path))
     except DownloadError as exc:
         set_status(
@@ -1240,9 +1329,15 @@ def _boot() -> None:
         )
     except Exception as exc:
         print(f"[llm] startup failed: {type(exc).__name__}: {exc}")
+        if recover_if_healthy(str(model_path) if model_path is not None else ""):
+            return
+        if proc is not None and proc.poll() is None and model_path is not None and log_path is not None:
+            set_status("loading", "llama-server is still loading on this CPU")
+            watch_until_ready(proc, log_path, model_path)
+            return
         set_status(
             "unavailable",
-            "The AI model failed to start. The rest of the bot keeps running. Check the bot logs for [llm].",
+            f"The AI model failed to start ({type(exc).__name__}: {exc}). The rest of the bot keeps running.",
         )
 
 
