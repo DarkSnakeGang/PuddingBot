@@ -343,7 +343,7 @@ def test_chat_payload_disables_thinking_and_offers_tools():
     assert payload["model"] == "qwen3"
     assert payload["messages"][0]["content"].endswith("/no_think")
     names = [tool["function"]["name"] for tool in payload["tools"]]
-    assert names == ["web_search", "fetch_page"]
+    assert names == ["web_search", "fetch_page", "fss_player", "fss_record", "fss_stats"]
 
 
 def test_http_400_retries_without_template_kwargs(monkeypatch):
@@ -401,16 +401,22 @@ def test_prompt_asks_the_model_to_call_tools():
     text = clear_context()[0]["content"]
     assert "web_search" in text
     assert "fetch_page" in text
+    assert "fss_player" in text
+    assert "fss_record" in text
+    assert "fss_stats" in text
     assert "already injected" not in text
     assert "<think>" in text
 
 
 def test_system_prompt_stays_compact_and_keeps_key_facts():
     text = clear_context()[0]["content"]
-    assert 4000 <= len(text) <= 5600
+    assert 4000 <= len(text) <= 5580
     for needle in (
         "web_search",
         "fetch_page",
+        "fss_player",
+        "fss_record",
+        "fss_stats",
         "FastSnakeStats",
         "PuddingMod",
         "RemixMod",
@@ -424,7 +430,6 @@ def test_system_prompt_stays_compact_and_keeps_key_facts():
         "TheEpicCarrot7",
         "235,355,155",
         "TF2Llama",
-        "SpaceDoge",
         "More Pudding Mod",
         "RemixUltra",
         "Fear",
@@ -434,10 +439,13 @@ def test_system_prompt_stays_compact_and_keeps_key_facts():
         "ChessMod by Yarmiplay",
         "/record",
         "/player",
+        "never invent",
     ):
         assert needle in text
+    assert "SpaceDoge" not in text
     assert "28s485ms" not in text
     assert "28.485" not in text
+    assert "28s485" not in text
 
 
 def test_max_output_tokens_default_and_env(monkeypatch):
@@ -1377,7 +1385,7 @@ def test_llm_bench_formats_cold_and_warm_pass(monkeypatch):
     assert calls[1]["messages"][1]["content"] == TURN2_QUESTION
     assert calls[0]["tools"] is not None
     names = [tool["function"]["name"] for tool in calls[0]["tools"]]
-    assert names == ["web_search", "fetch_page"]
+    assert names == ["web_search", "fetch_page", "fss_player", "fss_record", "fss_stats"]
     assert "Qwen3-8B" in text
     assert "Q4_K_M" in text
     assert "Turn 1: 18.42s wall" in text
@@ -1504,3 +1512,373 @@ def test_llm_bench_waits_for_the_chat_queue(monkeypatch):
     assert results["chat"] == "reply-A"
     assert "Turn 1:" in results["bench"]
     assert bench_started.is_set()
+
+
+def _sample_run(name, time="PT28.485S", date="2024-01-02", link="https://www.speedrun.com/snake_game/run/abc"):
+    return {
+        "players": {"data": [{"names": {"international": name}}]},
+        "times": {"primary": time},
+        "date": date,
+        "weblink": link,
+    }
+
+
+def _tool_by_name(name):
+    for tool in gpt.TOOLS:
+        if tool["function"]["name"] == name:
+            return tool
+    raise AssertionError(f"missing tool {name}")
+
+
+def test_fss_tool_schemas_are_compact_and_valid():
+    expected = {
+        "fss_player": ["player"],
+        "fss_record": ["mode", "apples", "speed", "size", "run"],
+        "fss_stats": [],
+    }
+    for name, required in expected.items():
+        tool = _tool_by_name(name)
+        assert tool["type"] == "function"
+        function = tool["function"]
+        assert function["name"] == name
+        assert function["description"]
+        assert len(function["description"]) <= 80
+        params = function["parameters"]
+        assert params["type"] == "object"
+        assert params.get("required", []) == required
+        assert isinstance(params["properties"], dict)
+        for prop in params["properties"].values():
+            assert prop["type"] in ("string", "integer")
+            assert prop.get("description")
+    schema_blob = json.dumps([_tool_by_name(name) for name in expected])
+    assert len(schema_blob) < 1800
+
+
+def test_fss_tool_dispatch_calls_each_lookup(monkeypatch):
+    seen = {}
+
+    def player(player, date=None, ce_display=None):
+        seen["player"] = (player, date, ce_display)
+        return "player-ok"
+
+    def record(mode, apples, speed, size, run, date=None):
+        seen["record"] = (mode, apples, speed, size, run, date)
+        return "record-ok"
+
+    def stats(**kwargs):
+        seen["stats"] = kwargs
+        return "stats-ok"
+
+    monkeypatch.setattr(gpt, "fss_player", player)
+    monkeypatch.setattr(gpt, "fss_record", record)
+    monkeypatch.setattr(gpt, "fss_stats", stats)
+
+    assert gpt._run_tool("fss_player", {"player": "PuddingFan", "date": "2024-01-02"}) == "player-ok"
+    assert seen["player"] == ("PuddingFan", "2024-01-02", None)
+    assert gpt._run_tool(
+        "fss_record",
+        {"mode": "Wall", "apples": "1 Apple", "speed": "Normal", "size": "Small", "run": "25 Apples"},
+    ) == "record-ok"
+    assert seen["record"][0] == "Wall"
+    assert gpt._run_tool("fss_stats", {"kind": "rankings", "limit": 5}) == "stats-ok"
+    assert seen["stats"]["kind"] == "rankings"
+    assert gpt._run_tool("not_a_tool", {}) == "Unknown tool: not_a_tool"
+
+
+def test_fss_player_formats_mocked_profile(monkeypatch):
+    from chat import fss_tools
+    from cogs.fastsnakestats import FastSnakeStats
+    from github_cache_fetcher import github_cache_fetcher
+
+    fss_tools.bind_async_loop(None)
+
+    async def search(query, limit=25):
+        assert query == "puddingfan"
+        return ["PuddingFan"]
+
+    async def date_ok(date):
+        return True
+
+    async def player_data(self, player_name, date=None):
+        assert player_name == "PuddingFan"
+        return {
+            "player_name": "PuddingFan",
+            "world_records_held": 3,
+            "current_percentage": 1.5,
+            "total_world_records": 200,
+            "main": {"held": 2},
+            "ce": {"held": 1},
+            "all_peak_stats": {"peakRecords": {"count": 4, "date": "2024-05-01"}},
+            "date": "2024-06-01",
+            "recent_activity": [
+                {
+                    "settings": "1 Apple|Normal|Small|Wall|25 Apples",
+                    "run": _sample_run("PuddingFan"),
+                },
+                {
+                    "settings": "1 Apple|Normal|Small|Chess|25 Apples",
+                    "run": _sample_run("PuddingFan", time="PT40.000S"),
+                },
+            ],
+        }
+
+    monkeypatch.setattr(github_cache_fetcher, "search_player_names", search)
+    monkeypatch.setattr(github_cache_fetcher, "is_date_available", date_ok)
+    monkeypatch.setattr(FastSnakeStats, "get_player_data", player_data)
+
+    text = gpt.fss_player("puddingfan")
+    assert "PuddingFan" in text
+    assert "WR count: 3 total (main 2, CE 1)" in text
+    assert "Peak WRs: 4 on 2024-05-01" in text
+    assert "Wall" in text
+    assert "28s 485ms" in text
+    assert "https://stats.googlesnakemods.com/" in text
+    assert len(text) <= fss_tools.FSS_RESULT_CHARS
+
+    mixed = gpt.fss_player("puddingfan", ce_display="Off")
+    assert "Chess" not in mixed
+    assert "Wall" in mixed
+
+
+def test_fss_record_formats_mocked_wr_and_aliases(monkeypatch):
+    from chat import fss_tools
+    from cogs.fastsnakestats import FastSnakeStats
+    from github_cache_fetcher import github_cache_fetcher
+
+    fss_tools.bind_async_loop(None)
+
+    async def date_ok(date):
+        return True
+
+    async def record_data(self, apple_amount, speed, size, gamemode, date=None, run_mode="25 Apples"):
+        assert (apple_amount, speed, size, gamemode, run_mode) == (
+            "1 Apple",
+            "Normal",
+            "Small",
+            "Wall",
+            "25 Apples",
+        )
+        run = _sample_run("PuddingFan")
+        return {
+            "run": run,
+            "runs": [run],
+            "settings": "1 Apple|Normal|Small|Wall|25 Apples",
+            "total_runs": 1,
+            "date": "2024-06-01",
+        }
+
+    monkeypatch.setattr(github_cache_fetcher, "is_date_available", date_ok)
+    monkeypatch.setattr(FastSnakeStats, "get_record_data", record_data)
+
+    text = gpt.fss_record("wall", "1a", "normal", "small", "25")
+    assert "Holder: PuddingFan" in text
+    assert "28s 485ms" in text
+    assert "Wall" in text
+    assert "https://www.speedrun.com/snake_game/run/abc" in text
+
+
+def test_fss_stats_rankings_and_leaderboard(monkeypatch):
+    from chat import fss_tools
+    from cogs.fastsnakestats import FastSnakeStats
+    from github_cache_fetcher import github_cache_fetcher
+
+    fss_tools.bind_async_loop(None)
+
+    async def date_ok(date):
+        return True
+
+    async def stats_data(self, **kwargs):
+        assert kwargs["ce_display"] == "Off"
+        return {
+            "total_categories": 100,
+            "sum_counts": 100,
+            "ranked": [("PuddingFan", 12), ("Other", 8), ("Third", 3)],
+            "date": "2024-06-01",
+            "filter_label": "",
+        }
+
+    async def board_data(self, apple_amount, speed, size, date=None, ce_display=None):
+        assert (apple_amount, speed, size) == ("1 Apple", "Normal", "Small")
+        return {
+            "apple_amount": apple_amount,
+            "speed": speed,
+            "size": size,
+            "ce_display": ce_display or "Off",
+            "date": "2024-06-01",
+            "rows": [
+                {
+                    "gamemode": "Classic",
+                    "run_mode": "25 Apples",
+                    "player": "PuddingFan",
+                    "time": "20s 000ms",
+                },
+                {
+                    "gamemode": "Wall",
+                    "run_mode": "25 Apples",
+                    "player": "Other",
+                    "time": "28s 485ms",
+                },
+            ],
+        }
+
+    monkeypatch.setattr(github_cache_fetcher, "is_date_available", date_ok)
+    monkeypatch.setattr(FastSnakeStats, "get_stats_data", stats_data)
+    monkeypatch.setattr(FastSnakeStats, "get_leaderboards_data", board_data)
+
+    rankings = gpt.fss_stats(kind="rankings", limit=2)
+    assert "1. PuddingFan — 12 WRs" in rankings
+    assert "2. Other — 8 WRs" in rankings
+    assert "Third" not in rankings
+    assert "... 1 more players" in rankings
+
+    board = gpt.fss_stats(kind="leaderboard", apples="1", speed="Normal", size="Small")
+    assert "Classic 25 Apples: PuddingFan 20s 000ms" in board
+    assert "Wall 25 Apples: Other 28s 485ms" in board
+    assert len(board) <= fss_tools.FSS_RESULT_CHARS
+
+
+def test_fss_lookup_errors_are_graceful(monkeypatch):
+    from chat import fss_tools
+    from cogs.fastsnakestats import FastSnakeStats
+    from github_cache_fetcher import github_cache_fetcher
+
+    fss_tools.bind_async_loop(None)
+
+    async def search(query, limit=25):
+        return ["PuddingFan"] if "pudd" in query.lower() else []
+
+    async def date_ok(date):
+        return date == "2024-06-01"
+
+    async def missing_player(self, player_name, date=None):
+        return None
+
+    async def missing_record(self, *args, **kwargs):
+        return None
+
+    async def boom(self, *args, **kwargs):
+        raise RuntimeError("cache down")
+
+    monkeypatch.setattr(github_cache_fetcher, "search_player_names", search)
+    monkeypatch.setattr(github_cache_fetcher, "is_date_available", date_ok)
+    monkeypatch.setattr(FastSnakeStats, "get_player_data", missing_player)
+    monkeypatch.setattr(FastSnakeStats, "get_record_data", missing_record)
+
+    missing = gpt.fss_player("NobodyHere")
+    assert missing.startswith("fss_player error:")
+    assert "no player found" in missing
+
+    bad_date = gpt.fss_player("PuddingFan", date="yesterday")
+    assert "YYYY-MM-DD" in bad_date
+
+    unavailable = gpt.fss_record("Wall", "1 Apple", "Normal", "Small", "25 Apples", date="2020-01-01")
+    assert "not available" in unavailable
+
+    unknown_mode = gpt.fss_record("NotAMode", "1 Apple", "Normal", "Small", "25 Apples")
+    assert unknown_mode.startswith("fss_record error:")
+    assert "mode" in unknown_mode
+
+    no_record = gpt.fss_record("Wall", "1 Apple", "Normal", "Small", "25 Apples")
+    assert "no record found" in no_record
+
+    bad_kind = gpt.fss_stats(kind="career")
+    assert "kind must be rankings or leaderboard" in bad_kind
+
+    missing_board = gpt.fss_stats(kind="leaderboard", apples="1 Apple")
+    assert "leaderboard needs" in missing_board
+
+    monkeypatch.setattr(FastSnakeStats, "get_player_data", boom)
+    failed = gpt.fss_player("PuddingFan")
+    assert failed == "fss_player error: RuntimeError"
+
+
+def test_fss_tool_loop_notifies_and_returns_answer(monkeypatch):
+    llm_host.set_status("ready", "test")
+    calls = {"n": 0}
+
+    def complete(messages, tools=None, timeout=None):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            names = [tool["function"]["name"] for tool in tools]
+            assert "fss_player" in names
+            return {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [
+                    {
+                        "id": "call_fss",
+                        "type": "function",
+                        "function": {
+                            "name": "fss_player",
+                            "arguments": json.dumps({"player": "PuddingFan"}),
+                        },
+                    }
+                ],
+            }
+        blob = "\n".join(str(message.get("content") or "") for message in messages)
+        assert "<<<FSS DATA>>>" in blob
+        assert "WR count: 3 total" in blob
+        return {"role": "assistant", "content": "PuddingFan holds 3 world records."}
+
+    monkeypatch.setattr(llm_host, "chat_completion", complete)
+    monkeypatch.setattr(
+        gpt,
+        "fss_player",
+        lambda player, date=None, ce_display=None: (
+            "FastSnakeStats player: PuddingFan\nWR count: 3 total (main 2, CE 1)\n"
+            "Source: https://stats.googlesnakemods.com/"
+        ),
+    )
+    notes = []
+    reply = gpt.chat_with_gpt(
+        [{"role": "user", "content": "how many WRs does PuddingFan have right now?"}],
+        status_notify=notes.append,
+    )
+    assert "PuddingFan holds 3 world records." in reply
+    assert any("Checking FastSnakeStats" in note for note in notes)
+    assert calls["n"] == 2
+    assert "https://stats.googlesnakemods.com/" in reply
+
+
+def test_fss_tool_loop_survives_lookup_errors(monkeypatch):
+    llm_host.set_status("ready", "test")
+
+    def complete(messages, tools=None, timeout=None):
+        if tools:
+            return {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [
+                    {
+                        "id": "call_err",
+                        "type": "function",
+                        "function": {
+                            "name": "fss_record",
+                            "arguments": {
+                                "mode": "Wall",
+                                "apples": "1 Apple",
+                                "speed": "Normal",
+                                "size": "Small",
+                                "run": "25 Apples",
+                            },
+                        },
+                    }
+                ],
+            }
+        blob = "\n".join(str(message.get("content") or "") for message in messages)
+        assert "fss_record error: no record found" in blob
+        return {"role": "assistant", "content": "I could not find that world record."}
+
+    monkeypatch.setattr(llm_host, "chat_completion", complete)
+    monkeypatch.setattr(
+        gpt,
+        "fss_record",
+        lambda *args, **kwargs: "fss_record error: no record found for 1 Apple|Normal|Small|Wall|25 Apples",
+    )
+    notes = []
+    reply = gpt.chat_with_gpt(
+        [{"role": "user", "content": "what is the wall 1 apple small WR?"}],
+        status_notify=notes.append,
+    )
+    assert "could not find that world record" in reply
+    assert any("Checking FastSnakeStats" in note for note in notes)
