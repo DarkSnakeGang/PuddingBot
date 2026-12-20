@@ -61,13 +61,18 @@ def _choose(**overrides):
 
 
 def test_catalog_shard_sizes_add_up():
-    default = llm_host.quant_by_name("Q4_K_M")
+    default = llm_host.quant_by_name("Q5_K_M")
     assert default is llm_host.QUANTS[0]
-    assert default.download == 2497280256
+    assert llm_host.DEFAULT_QUANT == "Q5_K_M"
+    assert default.download == 2889513184
     assert default.resident == default.download
     assert len(default.shards) == 1
-    assert default.shards[0].name == "Qwen3-4B-Q4_K_M.gguf"
+    assert default.shards[0].name == "Qwen3-4B-Q5_K_M.gguf"
     assert "Qwen/Qwen3-4B-GGUF" in default.repo
+    q4 = llm_host.quant_by_name("Q4_K_M")
+    assert q4 is not None
+    assert q4.download == 2497280256
+    assert q4.shards[0].name == "Qwen3-4B-Q4_K_M.gguf"
     for quant in llm_host.QUANTS:
         assert sum(shard.size for shard in quant.shards) == quant.download
         assert quant.resident == quant.download
@@ -81,12 +86,12 @@ def test_default_quant_fits_sixteen_gib_and_refuses_tiny_hosts():
     assert chosen.resident + RESERVE <= 16 * GiB
     assert chosen.resident + RESERVE > 4 * GiB
     fits = _choose(mem_total=16 * GiB, disk_free=40 * GiB)
-    assert fits.quant.name == "Q4_K_M"
+    assert fits.quant.name == "Q5_K_M"
     # A much larger host still stays on the default. There is no upgrade ladder.
-    assert _choose(mem_total=64 * GiB, disk_free=80 * GiB).quant.name == "Q4_K_M"
+    assert _choose(mem_total=64 * GiB, disk_free=80 * GiB).quant.name == "Q5_K_M"
     refused = _choose(mem_total=4 * GiB, disk_free=40 * GiB)
     assert refused.quant is None
-    assert "Q4_K_M" in refused.reason
+    assert "Q5_K_M" in refused.reason
     assert "Nothing was downloaded" in refused.reason
     tight_disk = _choose(mem_total=16 * GiB, disk_free=2 * GiB)
     assert tight_disk.quant is None
@@ -98,10 +103,12 @@ def test_forced_quant_does_not_fall_back_or_upgrade():
     assert too_big.quant is None
     assert "Q8_0" in too_big.reason
     assert "Q4_K_M" not in too_big.reason
-    pinned = _choose(mem_total=16 * GiB, disk_free=40 * GiB, forced="Q5_K_M")
-    assert pinned.quant.name == "Q5_K_M"
+    pinned = _choose(mem_total=16 * GiB, disk_free=40 * GiB, forced="Q4_K_M")
+    assert pinned.quant.name == "Q4_K_M"
     hyphenated = _choose(mem_total=16 * GiB, disk_free=40 * GiB, forced="q4-k-m")
     assert hyphenated.quant.name == "Q4_K_M"
+    q5 = _choose(mem_total=16 * GiB, disk_free=40 * GiB, forced="q5-k-m")
+    assert q5.quant.name == "Q5_K_M"
     unknown = _choose(forced="not-a-quant")
     assert unknown.quant is None
     assert unknown.fallback_from == "not-a-quant"
@@ -109,20 +116,20 @@ def test_forced_quant_does_not_fall_back_or_upgrade():
 
 
 def test_finished_download_does_not_need_spare_disk():
-    chosen = llm_host.quant_by_name("Q4_K_M")
-    decision = _choose(mem_total=16 * GiB, disk_free=0, on_disk={"Q4_K_M": chosen.download})
-    assert decision.quant.name == "Q4_K_M"
+    chosen = llm_host.quant_by_name("Q5_K_M")
+    decision = _choose(mem_total=16 * GiB, disk_free=0, on_disk={"Q5_K_M": chosen.download})
+    assert decision.quant.name == "Q5_K_M"
 
 
 def test_other_quant_files_count_as_reclaimable_space():
-    chosen = llm_host.quant_by_name("Q4_K_M")
+    chosen = llm_host.quant_by_name("Q5_K_M")
     decision = _choose(
         mem_total=16 * GiB,
         disk_free=MARGIN,
-        on_disk={"Q4_K_M": 0},
+        on_disk={"Q5_K_M": 0},
         reclaimable=chosen.download,
     )
-    assert decision.quant.name == "Q4_K_M"
+    assert decision.quant.name == "Q5_K_M"
 
 
 def test_prepare_deletes_other_quants_and_keeps_state(tmp_path):
@@ -153,6 +160,29 @@ def test_prepare_deletes_other_quants_and_keeps_state(tmp_path):
     assert not kept.exists()
     assert not kept_partial.exists()
     assert state.read_text() == "{}"
+
+
+def test_default_q5_cleanup_removes_stale_q4_gguf(tmp_path):
+    q4 = llm_host.quant_by_name("Q4_K_M")
+    q5 = llm_host.quant_by_name(llm_host.DEFAULT_QUANT)
+    stale = tmp_path / q4.shards[0].name
+    stale.write_bytes(b"q" * 4096)
+    stale_partial = tmp_path / (q4.shards[0].name + ".partial")
+    stale_partial.write_bytes(b"partial-q4")
+    keep = tmp_path / q5.shards[0].name
+    keep.write_bytes(b"keep-q5")
+    keep_partial = tmp_path / (q5.shards[0].name + ".partial")
+    keep_partial.write_bytes(b"resume-q5")
+    notes = tmp_path / "notes.txt"
+    notes.write_text("leave this")
+    decision = llm_host.Decision(quant=q5, reason="")
+    freed = llm_host.prepare_model_files(tmp_path, decision)
+    assert freed >= 4096
+    assert not stale.exists()
+    assert not stale_partial.exists()
+    assert keep.read_bytes() == b"keep-q5"
+    assert keep_partial.read_bytes() == b"resume-q5"
+    assert notes.read_text() == "leave this"
 
 
 def test_download_resumes_checks_size_and_stops_when_disk_is_short(tmp_path):
@@ -322,13 +352,21 @@ def test_server_command_keeps_thinking_off_on_cpu():
     assert command[command.index("--load-mode") + 1] == "mmap"
     assert command[command.index("--reasoning-budget") + 1] == "0"
     assert command[command.index("--alias") + 1] == "qwen3"
+    assert command[command.index("--temp") + 1] == "0.4"
+    assert command[command.index("--presence-penalty") + 1] == "0.5"
+    assert command[command.index("--flash-attn") + 1] == "on"
+    assert command[command.index("--cache-reuse") + 1] == "256"
+    assert command[command.index("-ctk") + 1] == "q8_0"
+    assert command[command.index("-ctv") + 1] == "q8_0"
     assert "--mlock" not in command
     assert "--min-p" not in command
     thinking = llm_host.server_command(Path("llama-server"), Path("model.gguf"), 18080, 4, 4096, "low")
     assert thinking[thinking.index("--reasoning") + 1] == "on"
     assert thinking[thinking.index("--reasoning-effort") + 1] == "low"
     assert thinking[thinking.index("--reasoning-budget") + 1] == "-1"
+    assert thinking[thinking.index("--temp") + 1] == "1.0"
     assert thinking[thinking.index("--presence-penalty") + 1] == "0.0"
+    assert thinking[thinking.index("--flash-attn") + 1] == "on"
 
 
 def test_chat_payload_disables_thinking_and_offers_tools():
@@ -339,11 +377,26 @@ def test_chat_payload_disables_thinking_and_offers_tools():
         512,
     )
     assert payload["chat_template_kwargs"] == {"reasoning_effort": "off", "enable_thinking": False}
-    assert payload["temperature"] == 0.7
+    assert payload["temperature"] == 0.4
+    assert payload["presence_penalty"] == 0.5
+    assert payload["cache_prompt"] is True
     assert payload["model"] == "qwen3"
     assert payload["messages"][0]["content"].endswith("/no_think")
     names = [tool["function"]["name"] for tool in payload["tools"]]
-    assert names == ["web_search", "fetch_page", "fss_record", "fss_player", "fss_stats"]
+    assert names == [
+        "web_search",
+        "fetch_page",
+        "fss_record",
+        "fss_player",
+        "fss_stats",
+        "fss_compare",
+        "fss_career",
+        "fss_unheld",
+    ]
+    thinking = llm_host.build_chat_payload([{"role": "user", "content": "hi"}], None, "low", 64)
+    assert thinking["temperature"] == 1.0
+    assert thinking["presence_penalty"] == 0.0
+    assert thinking["cache_prompt"] is True
 
 
 def test_http_400_retries_without_template_kwargs(monkeypatch):
@@ -404,19 +457,25 @@ def test_prompt_asks_the_model_to_call_tools():
     assert "fss_player" in text
     assert "fss_record" in text
     assert "fss_stats" in text
+    assert "fss_compare" in text
+    assert "fss_career" in text
+    assert "fss_unheld" in text
     assert "already injected" not in text
     assert "<think>" in text
 
 
 def test_system_prompt_stays_compact_and_keeps_key_facts():
     text = clear_context()[0]["content"]
-    assert 4000 <= len(text) <= 5650
+    assert 4000 <= len(text) <= 5780
     for needle in (
         "web_search",
         "fetch_page",
         "fss_player",
         "fss_record",
         "fss_stats",
+        "fss_compare",
+        "fss_career",
+        "fss_unheld",
         "FastSnakeStats",
         "PuddingMod",
         "RemixMod",
@@ -1078,7 +1137,7 @@ def test_send_message_types_only_while_the_model_runs(monkeypatch):
             self.author = Target()
             self.channel = self.author
 
-    def fake_get(user_input, user="Nobody", status_notify=None, on_llm_start=None):
+    def fake_get(user_input, user="Nobody", status_notify=None, on_llm_start=None, reply_context=None):
         events.append(("get", user_input))
         if user_input == "mention":
             on_llm_start()
@@ -1399,9 +1458,18 @@ def test_llm_bench_formats_cold_and_warm_pass(monkeypatch):
     assert calls[1]["messages"][1]["content"] == TURN2_QUESTION
     assert calls[0]["tools"] is not None
     names = [tool["function"]["name"] for tool in calls[0]["tools"]]
-    assert names == ["web_search", "fetch_page", "fss_record", "fss_player", "fss_stats"]
+    assert names == [
+        "web_search",
+        "fetch_page",
+        "fss_record",
+        "fss_player",
+        "fss_stats",
+        "fss_compare",
+        "fss_career",
+        "fss_unheld",
+    ]
     assert "Qwen3-4B" in text
-    assert "Q4_K_M" in text
+    assert "Q5_K_M" in text
     assert "Turn 1: 18.42s wall" in text
     assert "prompt 2104 tok (0 cached) at 38.2 tok/s" in text
     assert "gen 72 tok at 7.1 tok/s" in text
@@ -1419,7 +1487,7 @@ def test_llm_bench_slow_verdict_when_turn1_exceeds_sixty(monkeypatch):
     assert verdict_for(60.0, "Qwen3-8B") == "SLOW (>60s) — consider Qwen3-4B"
     report = format_bench_report(
         "Qwen3-4B",
-        "Q4_K_M",
+        "Q5_K_M",
         {"wall_s": 71.5, "cache_n": 0, "prompt_n": 2000, "prompt_per_second": 30.0, "predicted_n": 80, "predicted_per_second": 5.0},
         {"wall_s": 12.0, "cache_n": 1900, "prompt_n": 40, "prompt_per_second": 180.0, "predicted_n": 30, "predicted_per_second": 5.2},
     )
@@ -1550,6 +1618,9 @@ def test_fss_tool_schemas_are_compact_and_valid():
         "fss_player": ["player"],
         "fss_record": ["mode", "run"],
         "fss_stats": [],
+        "fss_compare": ["player_a", "player_b"],
+        "fss_career": ["player"],
+        "fss_unheld": [],
     }
     for name, required in expected.items():
         tool = _tool_by_name(name)
@@ -1566,7 +1637,7 @@ def test_fss_tool_schemas_are_compact_and_valid():
             assert prop["type"] in ("string", "integer")
             assert prop.get("description")
     schema_blob = json.dumps([_tool_by_name(name) for name in expected])
-    assert len(schema_blob) < 2200
+    assert len(schema_blob) < 3800
     record = _tool_by_name("fss_record")["function"]
     assert "who-has-WR" in record["description"]
     assert "1 Apple" in record["description"]
@@ -1594,9 +1665,24 @@ def test_fss_tool_dispatch_calls_each_lookup(monkeypatch):
         seen["stats"] = kwargs
         return "stats-ok"
 
+    def compare(player_a, player_b, date=None, ce_display=None):
+        seen["compare"] = (player_a, player_b, date, ce_display)
+        return "compare-ok"
+
+    def career(player, tied=None, ce_display=None):
+        seen["career"] = (player, tied, ce_display)
+        return "career-ok"
+
+    def unheld(**kwargs):
+        seen["unheld"] = kwargs
+        return "unheld-ok"
+
     monkeypatch.setattr(gpt, "fss_player", player)
     monkeypatch.setattr(gpt, "fss_record", record)
     monkeypatch.setattr(gpt, "fss_stats", stats)
+    monkeypatch.setattr(gpt, "fss_compare", compare)
+    monkeypatch.setattr(gpt, "fss_career", career)
+    monkeypatch.setattr(gpt, "fss_unheld", unheld)
 
     assert gpt._run_tool("fss_player", {"player": "PuddingFan", "date": "2024-01-02"}) == "player-ok"
     assert seen["player"] == ("PuddingFan", "2024-01-02", None)
@@ -1607,6 +1693,12 @@ def test_fss_tool_dispatch_calls_each_lookup(monkeypatch):
     assert seen["record"][0] == "Wall"
     assert gpt._run_tool("fss_stats", {"kind": "rankings", "limit": 5}) == "stats-ok"
     assert seen["stats"]["kind"] == "rankings"
+    assert gpt._run_tool("fss_compare", {"player_a": "A", "player_b": "B"}) == "compare-ok"
+    assert seen["compare"][:2] == ("A", "B")
+    assert gpt._run_tool("fss_career", {"player": "PuddingFan", "tied": "untied"}) == "career-ok"
+    assert seen["career"][0] == "PuddingFan"
+    assert gpt._run_tool("fss_unheld", {"tier": "Easy", "limit": 3}) == "unheld-ok"
+    assert seen["unheld"]["tier"] == "Easy"
     assert gpt._run_tool("not_a_tool", {}) == "Unknown tool: not_a_tool"
 
 
@@ -2071,3 +2163,218 @@ def test_user_status_message_covers_warming():
     text = llm_host.user_status_message()
     assert text is not None
     assert "warming up" in text.lower()
+
+
+def test_mention_prompt_drops_short_answer_suffix(monkeypatch):
+    from chat.responses import conversation_history
+
+    captured = {}
+
+    def chat(messages, status_notify=None):
+        captured["messages"] = messages
+        return "ok"
+
+    monkeypatch.setattr(gpt, "chat_with_gpt", chat)
+    conversation_history.pop("suffix-user", None)
+    text = get_response("<@1210325027023753307> what is wall mode?", user="suffix-user")
+    assert text == "ok"
+    user_turn = captured["messages"][-1]["content"]
+    assert user_turn == "what is wall mode?"
+    assert "give a short answer" not in user_turn
+    conversation_history.pop("suffix-user", None)
+
+
+def test_reply_context_is_included_for_mentions(monkeypatch):
+    from chat.responses import conversation_history, format_reply_context
+
+    captured = {}
+
+    def chat(messages, status_notify=None):
+        captured["messages"] = messages
+        return "ok"
+
+    monkeypatch.setattr(gpt, "chat_with_gpt", chat)
+    conversation_history.pop("reply-user", None)
+    excerpt = format_reply_context("PuddingBot", "Wall mode adds walls.")
+    text = get_response(
+        "<@1210325027023753307> explain that",
+        user="reply-user",
+        reply_context=excerpt,
+    )
+    assert text == "ok"
+    user_turn = captured["messages"][-1]["content"]
+    assert "Replied-to message from PuddingBot: Wall mode adds walls." in user_turn
+    assert "Current message:\nexplain that" in user_turn
+    conversation_history.pop("reply-user", None)
+
+
+def test_reply_context_formatter_handles_edge_cases():
+    from chat.responses import compose_mention_prompt, format_reply_context
+
+    unavailable = format_reply_context("", "", unavailable=True)
+    assert "unavailable" in unavailable
+    empty = format_reply_context("Alice", "   ")
+    assert empty.endswith("(no text)")
+    stripped = format_reply_context("Bob", "<@1210325027023753307> hello there")
+    assert "<@1210325027023753307>" not in stripped
+    assert "hello there" in stripped
+    long = format_reply_context("Cara", "x" * 900, limit=700)
+    assert long.endswith("...")
+    assert len(long) < 760
+    only_reply = compose_mention_prompt("", unavailable)
+    assert only_reply == unavailable
+    both = compose_mention_prompt("why?", stripped)
+    assert both.startswith("Replied-to message from Bob:")
+    assert both.endswith("why?")
+
+
+def test_resolve_replied_to_context_covers_fetch_and_deleted(monkeypatch):
+    monkeypatch.setenv("DISCORD_TOKEN", "unit-test-token")
+    import main
+
+    class Author:
+        display_name = "Alice"
+
+    class Resolved:
+        author = Author()
+        clean_content = "classic 25 wr?"
+        content = "classic 25 wr?"
+        attachments = []
+
+    class Reference:
+        def __init__(self, resolved=None, message_id=55, channel_id=1):
+            self.resolved = resolved
+            self.message_id = message_id
+            self.channel_id = channel_id
+
+    class Channel:
+        id = 1
+
+        async def fetch_message(self, message_id):
+            assert message_id == 55
+            return Resolved()
+
+    class Message:
+        def __init__(self, reference):
+            self.reference = reference
+            self.channel = Channel()
+
+    resolved = asyncio.run(main.resolve_replied_to_context(Message(Reference(Resolved()))))
+    assert resolved == "Replied-to message from Alice: classic 25 wr?"
+
+    fetched = asyncio.run(main.resolve_replied_to_context(Message(Reference(None))))
+    assert fetched == "Replied-to message from Alice: classic 25 wr?"
+
+    class BoomChannel:
+        id = 1
+
+        async def fetch_message(self, message_id):
+            raise main.NotFound(response=type("R", (), {"status": 404, "reason": "missing"})(), message="gone")
+
+    class Missing:
+        reference = Reference(None)
+        channel = BoomChannel()
+
+    missing = asyncio.run(main.resolve_replied_to_context(Missing()))
+    assert "unavailable" in missing
+
+    bot_author = type("A", (), {"display_name": "PuddingBot"})()
+    bot_msg = type(
+        "M",
+        (),
+        {"author": bot_author, "clean_content": "I hold 3 WRs", "content": "I hold 3 WRs", "attachments": []},
+    )()
+    own = asyncio.run(main.resolve_replied_to_context(Message(Reference(bot_msg))))
+    assert own == "Replied-to message from PuddingBot: I hold 3 WRs"
+
+    none = asyncio.run(main.resolve_replied_to_context(type("M", (), {"reference": None})()))
+    assert none is None
+
+
+def test_fss_compare_career_and_unheld_format_mocked_data(monkeypatch):
+    from chat import fss_tools
+    from cogs.fastsnakestats import FastSnakeStats
+    from github_cache_fetcher import github_cache_fetcher
+
+    fss_tools.bind_async_loop(None)
+    classic = "1 Apple|Normal|Standard|Classic|25 Apples"
+    wall = "1 Apple|Normal|Small|Wall|25 Apples"
+    cheese = "1 Apple|Normal|Standard|Cheese|25 Apples"
+
+    async def search(query, limit=25):
+        names = {"alpha": ["Alpha"], "beta": ["Beta"], "puddingfan": ["PuddingFan"]}
+        return names.get(query.lower(), [])
+
+    async def peak(name):
+        mapping = {"Alpha": {"name": "Alpha"}, "Beta": {"name": "Beta"}, "PuddingFan": {"name": "PuddingFan"}}
+        return mapping.get(name)
+
+    async def current():
+        return {
+            classic: [_sample_run("Alpha")],
+            wall: [_sample_run("Alpha"), _sample_run("Beta")],
+            cheese: [_sample_run("Beta")],
+        }
+
+    async def recent():
+        return "2024-06-01"
+
+    async def career_rows(self, ce_display):
+        assert ce_display == "Off"
+        return [
+            {
+                "playerName": "PuddingFan",
+                "wrDays": 40,
+                "bestAll": {"days": 12, "category": classic, "start": "2024-01-01"},
+                "bestStanding": {"days": 8, "category": wall, "start": "2024-02-01"},
+            }
+        ]
+
+    async def unheld(tier=None):
+        rows = [
+            {"category": classic, "tier": "Easy", "score": 1.2},
+            {"category": wall, "tier": "Medium", "score": 3.4},
+            {"category": cheese, "tier": "Easy", "score": 1.5},
+        ]
+        if tier:
+            rows = [row for row in rows if row["tier"] == tier]
+        return {"rows": rows, "total": 3, "shown": len(rows), "tier": tier}
+
+    monkeypatch.setattr(github_cache_fetcher, "search_player_names", search)
+    monkeypatch.setattr(github_cache_fetcher, "get_player_peak_stats", peak)
+    monkeypatch.setattr(github_cache_fetcher, "fetch_current_world_records", current)
+    monkeypatch.setattr(github_cache_fetcher, "get_most_recent_date", recent)
+    monkeypatch.setattr(FastSnakeStats, "_get_career_rows", career_rows)
+    monkeypatch.setattr(github_cache_fetcher, "get_unheld", unheld)
+
+    compare = gpt.fss_compare("alpha", "beta")
+    assert "FastSnakeStats compare: Alpha vs Beta" in compare
+    assert "Alpha: 2 WRs" in compare
+    assert "Beta: 2 WRs" in compare
+    assert "Shared/tied: 1" in compare
+    assert "Classic" in compare
+    assert len(compare) <= fss_tools.FSS_RESULT_CHARS
+
+    same = gpt.fss_compare("Alpha", "alpha")
+    assert same.startswith("fss_compare error:")
+
+    career = gpt.fss_career("puddingfan")
+    assert "Player: PuddingFan" in career
+    assert "WR-days: 40" in career
+    assert "Best hold:" in career
+    assert "12d" in career
+    assert len(career) <= fss_tools.FSS_RESULT_CHARS
+
+    missing = gpt.fss_career("NobodyHere")
+    assert missing.startswith("fss_career error:")
+
+    unheld_text = gpt.fss_unheld(tier="Easy", limit=1)
+    assert "FastSnakeStats unheld" in unheld_text
+    assert "1. Classic" in unheld_text
+    assert "... 1 more" in unheld_text
+    assert len(unheld_text) <= fss_tools.FSS_RESULT_CHARS
+
+    bad_tier = gpt.fss_unheld(tier="Free")
+    assert bad_tier.startswith("fss_unheld error:")
+    unknown = gpt.fss_unheld(tier="Nope")
+    assert "unknown tier" in unknown

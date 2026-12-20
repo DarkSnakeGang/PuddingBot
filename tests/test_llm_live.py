@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Host check plus, when LLM_LIVE=1, llama-server --version and one web search.
 
-Does not download a Qwen3-4B GGUF. It only prints whether Q4_K_M fits this
+Does not download a Qwen3-4B GGUF. It only prints whether the default quant fits this
 host. The script must not fill the disk finding that out.
 """
 

@@ -4,7 +4,7 @@ The Discord process stays up while this module, on a background thread, frees th
 old Ollama files and leftover Qwen3-8B/Qwen4 weights, checks that the requested quant fits
 RAM and disk, downloads it with resume, and starts llama-server bound to
 127.0.0.1. Nothing here runs at import time. The default is official Qwen3-4B
-Q4_K_M. A different quant is used only when LLM_QUANT names one, and a quant
+Q5_K_M. A different quant is used only when LLM_QUANT names one, and a quant
 that does not fit is not replaced by another.
 """
 
@@ -31,8 +31,9 @@ GiB = 1024 ** 3
 # Dense weights, so resident bytes match the download.
 OFFICIAL_REPO = "https://huggingface.co/Qwen/Qwen3-4B-GGUF/resolve/main/"
 DEFAULT_MODEL = "Qwen3-4B"
-DEFAULT_QUANT = "Q4_K_M"
+DEFAULT_QUANT = "Q5_K_M"
 QWEN3_4B_Q4_K_M_BYTES = 2497280256
+QWEN3_4B_Q5_K_M_BYTES = 2889513184
 LLAMA_RELEASE = os.getenv("LLM_LLAMA_RELEASE", "b13132")
 LLAMA_TARBALL = f"llama-{LLAMA_RELEASE}-bin-ubuntu-x64.tar.gz"
 LLAMA_URL = (
@@ -91,9 +92,9 @@ def _qwen3_quant(name: str, size: int) -> Quant:
 
 # Default first. The others are explicit LLM_QUANT overrides only.
 QUANTS: Tuple[Quant, ...] = (
+    _qwen3_quant("Q5_K_M", QWEN3_4B_Q5_K_M_BYTES),
     _qwen3_quant("Q4_K_M", QWEN3_4B_Q4_K_M_BYTES),
     _qwen3_quant("Q5_0", 2823710976),
-    _qwen3_quant("Q5_K_M", 2889513184),
     _qwen3_quant("Q6_K", 3306260704),
     _qwen3_quant("Q8_0", 4280404704),
 )
@@ -1128,13 +1129,21 @@ def server_command(binary: Path, model: Path, port: int, threads: int, ctx: int,
         "--reasoning-budget",
         "-1" if thinking else "0",
         "--temp",
-        "1.0" if thinking else "0.7",
+        "1.0" if thinking else "0.4",
         "--top-p",
         "0.95" if thinking else "0.8",
         "--top-k",
         "20",
         "--presence-penalty",
-        "1.5" if iq or not thinking else "0.0",
+        "1.5" if iq else ("0.0" if thinking else "0.5"),
+        "--flash-attn",
+        "on",
+        "--cache-reuse",
+        "256",
+        "-ctk",
+        "q8_0",
+        "-ctv",
+        "q8_0",
         "--alias",
         MODEL_ALIAS,
     ]
@@ -1165,9 +1174,11 @@ def build_chat_payload(
     payload: Dict[str, Any] = {
         "model": MODEL_ALIAS,
         "messages": copied,
-        "temperature": 1.0 if thinking else 0.7,
+        "temperature": 1.0 if thinking else 0.4,
         "top_p": 0.95 if thinking else 0.8,
+        "presence_penalty": 0.0 if thinking else 0.5,
         "max_tokens": max_tokens,
+        "cache_prompt": True,
         "chat_template_kwargs": {
             "reasoning_effort": effort,
             "enable_thinking": thinking,
