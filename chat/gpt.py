@@ -9,6 +9,7 @@ import json
 import os
 import re
 import threading
+import time
 import xml.etree.ElementTree as ElementTree
 from collections import deque
 from typing import Any, Callable, Deque, Dict, List, Optional, Tuple
@@ -51,7 +52,7 @@ QUEUE_FULL_MESSAGE = (
 FSS_RETRY_REMINDER = (
     "That draft is unverified. Do not answer FastSnakeStats questions from memory "
     "or from earlier chat. Call the matching tool now: fss_record for who holds a WR, "
-    "fss_player for a named player's WR count, fss_compare, fss_career, fss_unheld, "
+    "fss_player or fss_career for a named player, fss_compare, fss_unheld, "
     "or fss_stats. Defaults: 1 Apple, Normal, Standard. Then answer only from the tool result."
 )
 FSS_UNVERIFIED_REPLY = (
@@ -101,6 +102,120 @@ _FSS_MODE_RE = re.compile(
     r"\b(?:" + "|".join(re.escape(mode) for mode in _FSS_MODES) + r")\b",
     re.IGNORECASE,
 )
+_PLAYER_TOKEN_RE = re.compile(r"[A-Za-z0-9_]+")
+_COMMON_CHAT_WORDS = frozenset(
+    {
+        "the",
+        "and",
+        "for",
+        "you",
+        "your",
+        "are",
+        "was",
+        "who",
+        "what",
+        "when",
+        "where",
+        "why",
+        "how",
+        "this",
+        "that",
+        "with",
+        "from",
+        "have",
+        "has",
+        "had",
+        "does",
+        "did",
+        "not",
+        "but",
+        "all",
+        "any",
+        "can",
+        "will",
+        "about",
+        "just",
+        "like",
+        "into",
+        "than",
+        "then",
+        "them",
+        "they",
+        "their",
+        "there",
+        "here",
+        "some",
+        "more",
+        "most",
+        "other",
+        "only",
+        "also",
+        "very",
+        "much",
+        "many",
+        "make",
+        "made",
+        "know",
+        "tell",
+        "please",
+        "thanks",
+        "thank",
+        "hello",
+        "hi",
+        "hey",
+        "yes",
+        "no",
+        "bot",
+        "pudding",
+        "puddingbot",
+        "snake",
+        "google",
+        "mode",
+        "modes",
+        "apple",
+        "apples",
+        "speed",
+        "size",
+        "normal",
+        "standard",
+        "small",
+        "large",
+        "slow",
+        "fast",
+        "record",
+        "records",
+        "player",
+        "players",
+        "world",
+        "best",
+        "good",
+        "goat",
+        "goated",
+        "skill",
+        "speedrun",
+        "speedruns",
+        "speedrunner",
+        "classic",
+        "wall",
+        "portal",
+        "cheese",
+        "twin",
+        "key",
+        "light",
+        "arrow",
+        "gate",
+        "bomb",
+        "dice",
+        "tally",
+        "ghost",
+        "chess",
+        "candy",
+        "burger",
+        "cat",
+        "mexico",
+    }
+)
+_player_name_cache: Dict[str, Any] = {"names": None, "loaded_at": 0.0}
 
 
 def _env_int(name: str, default: int, upper: int) -> int:
@@ -879,11 +994,106 @@ def looks_like_unverified_wr_reply(text: str) -> bool:
     return False
 
 
+def _names_from_player_stats(data: Any) -> Dict[str, str]:
+    names: Dict[str, str] = {}
+    players = data.get("players") if isinstance(data, dict) else None
+    if not isinstance(players, list):
+        return names
+    for player in players:
+        if not isinstance(player, dict):
+            continue
+        name = str(player.get("name") or "").strip()
+        if name:
+            names[name.lower()] = name
+    return names
+
+
+def cached_fss_player_names() -> Dict[str, str]:
+    """Lowercased FastSnakeStats player names from the local GitHub cache."""
+    now = time.monotonic()
+    cached = _player_name_cache.get("names")
+    if isinstance(cached, dict) and now - float(_player_name_cache.get("loaded_at") or 0) < 300:
+        return cached
+    names: Dict[str, str] = {}
+    try:
+        from github_cache_fetcher import github_cache_fetcher
+
+        entry = github_cache_fetcher._cache.get("player_stats") or {}
+        names = _names_from_player_stats(entry.get("data"))
+        if not names:
+            from chat.fss_tools import _run_coro
+
+            metadata = _run_coro(github_cache_fetcher.fetch_player_stats_metadata())
+            names = _names_from_player_stats(metadata)
+    except Exception as exc:
+        print(f"[llm] player-name cache unavailable: {type(exc).__name__}")
+        names = cached if isinstance(cached, dict) else {}
+    _player_name_cache["names"] = names
+    _player_name_cache["loaded_at"] = now
+    return names
+
+
+def mentioned_fss_players(text: str) -> List[str]:
+    """Exact case-insensitive player-name hits, skipping short/common chat words."""
+    names = cached_fss_player_names()
+    if not names:
+        return []
+    found: List[str] = []
+    seen = set()
+    lowered = (text or "").lower()
+    for token in _PLAYER_TOKEN_RE.findall(text or ""):
+        key = token.lower()
+        if len(key) < 3 or key in _COMMON_CHAT_WORDS or key in seen:
+            continue
+        match = names.get(key)
+        if match:
+            found.append(match)
+            seen.add(key)
+    for key, original in names.items():
+        if " " not in key or key in seen or key in _COMMON_CHAT_WORDS:
+            continue
+        if re.search(rf"\b{re.escape(key)}\b", lowered):
+            found.append(original)
+            seen.add(key)
+    return found
+
+
+def looks_like_player_claim(reply: str) -> bool:
+    lowered = (reply or "").lower()
+    return bool(
+        re.search(
+            r"\b(?:don't know|do not know|no info|not in (?:my |the )?(?:wr )?database|"
+            r"never heard|isn't in|is not in|doesn't speedrun|does not speedrun|"
+            r"not a speedrunner|world records?|\bwrs?\b|speedrun)\b",
+            lowered,
+        )
+    )
+
+
+def looks_like_player_question(text: str) -> bool:
+    lowered = re.sub(r"\s+", " ", (text or "").lower()).strip()
+    if not lowered:
+        return False
+    return bool(
+        re.search(
+            r"\b(?:how goated|how good|skill|goat|goated|speedruns?|speedrunner|"
+            r"world records?|\bwrs?\b|records?|player|career|holds?)\b",
+            lowered,
+        )
+    )
+
+
 def needs_fss_tool_retry(messages: List[Dict[str, Any]], reply: str) -> bool:
     """Retry when this turn called no tools and the query or draft is an unverified WR lookup."""
     if looks_like_unverified_wr_reply(reply):
         return True
-    return looks_like_fss_query(latest_user_text(messages))
+    user_text = latest_user_text(messages)
+    if looks_like_fss_query(user_text):
+        return True
+    players = mentioned_fss_players(user_text)
+    if players and (looks_like_player_question(user_text) or looks_like_player_claim(reply)):
+        return True
+    return False
 
 
 def _safe_unverified_reply(reply: str) -> str:

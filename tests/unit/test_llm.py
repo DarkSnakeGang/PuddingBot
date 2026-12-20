@@ -354,10 +354,10 @@ def test_server_command_keeps_thinking_off_on_cpu():
     assert command[command.index("--alias") + 1] == "qwen3"
     assert command[command.index("--temp") + 1] == "0.4"
     assert command[command.index("--presence-penalty") + 1] == "0.5"
-    assert command[command.index("--flash-attn") + 1] == "on"
+    assert "--flash-attn" not in command
     assert command[command.index("--cache-reuse") + 1] == "256"
-    assert command[command.index("-ctk") + 1] == "q8_0"
-    assert command[command.index("-ctv") + 1] == "q8_0"
+    assert "-ctk" not in command
+    assert "-ctv" not in command
     assert "--mlock" not in command
     assert "--min-p" not in command
     thinking = llm_host.server_command(Path("llama-server"), Path("model.gguf"), 18080, 4, 4096, "low")
@@ -366,7 +366,9 @@ def test_server_command_keeps_thinking_off_on_cpu():
     assert thinking[thinking.index("--reasoning-budget") + 1] == "-1"
     assert thinking[thinking.index("--temp") + 1] == "1.0"
     assert thinking[thinking.index("--presence-penalty") + 1] == "0.0"
-    assert thinking[thinking.index("--flash-attn") + 1] == "on"
+    assert "--flash-attn" not in thinking
+    assert "-ctk" not in thinking
+    assert "-ctv" not in thinking
 
 
 def test_chat_payload_disables_thinking_and_offers_tools():
@@ -505,6 +507,8 @@ def test_system_prompt_stays_compact_and_keeps_key_facts():
         "Classic 25 Apples (1 Apple, Normal speed, Standard size)",
         "fss_record(mode,run,apples?,speed?,size?,date?)",
         "MUST call fss_record not fss_player",
+        "always call fss_player or fss_career before saying you don't know them",
+        "never claim someone isn't in the WR database without checking",
     ):
         assert needle in text
     assert "SpaceDoge" not in text
@@ -2593,3 +2597,94 @@ def test_tool_choice_required_falls_back_when_rejected(monkeypatch):
     assert "RealHolder" in reply
     assert "required" in seen
     assert None in seen
+
+
+def test_player_name_guardrail_retries_spacedoge_lookup(monkeypatch):
+    llm_host.set_status("ready", "test")
+    gpt.reset_chat_queue()
+    monkeypatch.setattr(
+        gpt,
+        "cached_fss_player_names",
+        lambda: {"spacedoge": "SpaceDoge", "yarmiplay": "Yarmiplay"},
+    )
+    calls = []
+    player_calls = []
+
+    def complete(messages, tools=None, timeout=None, tool_choice=None):
+        calls.append(tool_choice)
+        if any(message.get("role") == "tool" for message in messages):
+            return {
+                "role": "assistant",
+                "content": "SpaceDoge currently holds 4 world records.",
+            }
+        if tool_choice == "required" or gpt.FSS_RETRY_REMINDER in str(messages[-1].get("content") or ""):
+            return {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [
+                    {
+                        "id": "call_player",
+                        "type": "function",
+                        "function": {
+                            "name": "fss_player",
+                            "arguments": json.dumps({"player": "spacedoge"}),
+                        },
+                    }
+                ],
+            }
+        return {
+            "role": "assistant",
+            "content": (
+                "I don't have any info on a player called 'spacedoge' — "
+                "not in my WR database, not in the community notes I have"
+            ),
+        }
+
+    monkeypatch.setattr(llm_host, "chat_completion", complete)
+    monkeypatch.setattr(
+        gpt,
+        "fss_player",
+        lambda player, date=None, ce_display=None: player_calls.append(player)
+        or "FastSnakeStats player: SpaceDoge\nWR count: 4 total",
+    )
+    reply = gpt.chat_with_gpt([{"role": "user", "content": "how goated is spacedoge"}])
+    assert player_calls == ["spacedoge"]
+    assert "SpaceDoge currently holds 4 world records." in reply
+    assert "don't have any info" not in reply
+    assert "required" in calls
+
+
+def test_player_name_guardrail_does_not_false_trigger_on_normal_chat(monkeypatch):
+    llm_host.set_status("ready", "test")
+    gpt.reset_chat_queue()
+    monkeypatch.setattr(
+        gpt,
+        "cached_fss_player_names",
+        lambda: {"spacedoge": "SpaceDoge", "yarmiplay": "Yarmiplay", "wall": "Wall"},
+    )
+    assert gpt.mentioned_fss_players("how goated is spacedoge") == ["SpaceDoge"]
+    assert gpt.mentioned_fss_players("does Yarmiplay speedrun?") == ["Yarmiplay"]
+    assert gpt.mentioned_fss_players("who are you?") == []
+    assert gpt.mentioned_fss_players("what is wall mode?") == []
+    assert gpt.mentioned_fss_players("nice weather today") == []
+    assert not gpt.needs_fss_tool_retry(
+        [{"role": "user", "content": "who are you?"}],
+        "I am PuddingBot.",
+    )
+    assert not gpt.needs_fss_tool_retry(
+        [{"role": "user", "content": "what is wall mode?"}],
+        "Wall mode adds walls.",
+    )
+    assert gpt.needs_fss_tool_retry(
+        [{"role": "user", "content": "how goated is spacedoge"}],
+        "I don't have any info on a player called 'spacedoge'",
+    )
+
+    def complete(messages, tools=None, timeout=None, tool_choice=None):
+        if tool_choice == "required":
+            raise AssertionError("normal chat must not force a tool retry")
+        return {"role": "assistant", "content": "Wall mode adds walls."}
+
+    monkeypatch.setattr(llm_host, "chat_completion", complete)
+    reply = gpt.chat_with_gpt([{"role": "user", "content": "what is wall mode?"}])
+    assert reply == "Wall mode adds walls."
