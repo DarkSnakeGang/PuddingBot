@@ -18,7 +18,15 @@ import requests
 
 import net_safety
 from chat import llm_host
-from chat.fss_tools import bind_async_loop, fss_player, fss_record, fss_stats
+from chat.fss_tools import (
+    bind_async_loop,
+    fss_career,
+    fss_compare,
+    fss_player,
+    fss_record,
+    fss_stats,
+    fss_unheld,
+)
 
 # Parsed by the previous updater. Do not rename or reformat this assignment.
 OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "qwen3:0.6b")
@@ -26,7 +34,9 @@ OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "qwen3:0.6b")
 FETCH_MAX_CHARS = 4000
 FETCH_MAX_BYTES = 1024 * 1024
 TOOL_RESULT_CHARS = 8000
-FSS_TOOL_NAMES = frozenset({"fss_player", "fss_record", "fss_stats"})
+FSS_TOOL_NAMES = frozenset(
+    {"fss_player", "fss_record", "fss_stats", "fss_compare", "fss_career", "fss_unheld"}
+)
 REPLY_LIMIT = 1900
 SEARCH_TIMEOUT = 20
 USER_AGENT = "PuddingBot/1.0 (+https://github.com/DarkSnakeGang/PuddingBot)"
@@ -267,6 +277,59 @@ TOOLS = [
                     "ce_display": {"type": "string", "description": "Off|Mix|Only"},
                     "country": {"type": "string", "description": "Country"},
                     "limit": {"type": "integer", "description": "Rows"},
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "fss_compare",
+            "description": "Compare two players' WR counts and unique or shared holds.",
+            "parameters": {
+                "type": "object",
+                "required": ["player_a", "player_b"],
+                "properties": {
+                    "player_a": {"type": "string", "description": "First player name"},
+                    "player_b": {"type": "string", "description": "Second player name"},
+                    "date": {"type": "string", "description": "Optional YYYY-MM-DD"},
+                    "ce_display": {"type": "string", "description": "Off|Mix|Only. Default Off"},
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "fss_career",
+            "description": "One player's career WR-days, best hold, and best standing.",
+            "parameters": {
+                "type": "object",
+                "required": ["player"],
+                "properties": {
+                    "player": {"type": "string", "description": "Player name"},
+                    "tied": {"type": "string", "description": "all|untied|tied. Default all"},
+                    "ce_display": {"type": "string", "description": "Off|Mix|Only. Default Off"},
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "fss_unheld",
+            "description": "Never-held FastSnakeStats categories, easiest first.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "tier": {"type": "string", "description": "Warmup|Easy|Medium|Hard|Mythic|Lottery|Inhuman"},
+                    "mode": {"type": "string", "description": "Optional mode filter"},
+                    "apples": {"type": "string", "description": "Optional apple count"},
+                    "speed": {"type": "string", "description": "Optional speed"},
+                    "size": {"type": "string", "description": "Optional size"},
+                    "run": {"type": "string", "description": "Optional run mode"},
+                    "ce_display": {"type": "string", "description": "Off|Mix|Only. Default Off"},
+                    "limit": {"type": "integer", "description": "Rows, default 10"},
                 },
             },
         },
@@ -647,6 +710,30 @@ def _run_tool(name: str, args: Dict[str, Any]) -> str:
             )
         if name == "fss_stats":
             return fss_stats(**args)
+        if name == "fss_compare":
+            return fss_compare(
+                str(args.get("player_a") or args.get("player1") or args.get("a") or ""),
+                str(args.get("player_b") or args.get("player2") or args.get("b") or ""),
+                date=args.get("date"),
+                ce_display=args.get("ce_display"),
+            )
+        if name == "fss_career":
+            return fss_career(
+                str(args.get("player") or args.get("player_name") or args.get("name") or ""),
+                tied=args.get("tied"),
+                ce_display=args.get("ce_display"),
+            )
+        if name == "fss_unheld":
+            return fss_unheld(
+                tier=args.get("tier"),
+                mode=args.get("mode") or args.get("game_mode"),
+                apples=args.get("apples") or args.get("apple_amount"),
+                speed=args.get("speed"),
+                size=args.get("size"),
+                run=args.get("run") or args.get("run_mode"),
+                ce_display=args.get("ce_display"),
+                limit=args.get("limit"),
+            )
         return f"Unknown tool: {name}"
     except Exception as exc:
         return f"{name or 'tool'} error: {type(exc).__name__}"

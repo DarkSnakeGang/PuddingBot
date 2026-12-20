@@ -20,6 +20,10 @@ FSS_SITE = "https://stats.googlesnakemods.com/"
 PLAYER_HOLD_LIMIT = 8
 RANK_LIMIT_DEFAULT = 10
 RANK_LIMIT_MAX = 15
+COMPARE_HOLD_LIMIT = 6
+UNHELD_LIMIT_DEFAULT = 10
+UNHELD_LIMIT_MAX = 15
+UNHELD_TIERS = ("Warmup", "Easy", "Medium", "Hard", "Mythic", "Lottery", "Inhuman")
 
 _DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _async_loop = None
@@ -580,3 +584,266 @@ def fss_stats(**kwargs: Any) -> str:
         return _run_coro(_stats_async(kwargs))
     except Exception as exc:
         return f"fss_stats error: {type(exc).__name__}"
+
+
+def _hold_limit(value: Any, default: int, maximum: int) -> int:
+    try:
+        limit = int(value)
+    except (TypeError, ValueError):
+        return default
+    return max(1, min(limit, maximum))
+
+
+def _tied_mode(value: Any) -> str:
+    raw = str(value or "all").strip().lower()
+    if raw in ("untied", "untied only", "solo"):
+        return "untied"
+    if raw in ("tied", "tied only", "shared"):
+        return "tied"
+    return "all"
+
+
+def _career_hold_text(hold: Any) -> str:
+    if not isinstance(hold, dict):
+        return ""
+    bits = []
+    days = hold.get("days")
+    if days is not None:
+        bits.append(f"{days}d")
+    category = hold.get("category") or hold.get("settings") or ""
+    if category:
+        bits.append(dm.format_category_key(str(category), with_icons=False))
+    start = hold.get("start") or hold.get("date")
+    if start:
+        bits.append(str(start))
+    return " — ".join(bits)
+
+
+async def _compare_async(
+    player_a: str,
+    player_b: str,
+    date: Optional[str],
+    ce_display: Optional[str],
+) -> str:
+    name_a_raw = str(player_a or "").strip()
+    name_b_raw = str(player_b or "").strip()
+    if not name_a_raw or not name_b_raw:
+        return "fss_compare error: need player_a and player_b"
+    if name_a_raw.lower() == name_b_raw.lower():
+        return "fss_compare error: pick two different players"
+
+    snapshot, date_error = _clean_date(date)
+    if date_error:
+        return f"fss_compare error: {date_error}"
+    if snapshot and not await github_cache_fetcher.is_date_available(snapshot):
+        return f"fss_compare error: date {snapshot} is not available"
+
+    resolved_a, matches_a = await _resolve_player_name(name_a_raw)
+    resolved_b, matches_b = await _resolve_player_name(name_b_raw)
+    peak_a = await github_cache_fetcher.get_player_peak_stats(resolved_a)
+    peak_b = await github_cache_fetcher.get_player_peak_stats(resolved_b)
+    name_a = (peak_a or {}).get("name") or resolved_a
+    name_b = (peak_b or {}).get("name") or resolved_b
+    if name_a.lower() == name_b.lower():
+        return "fss_compare error: pick two different players"
+    if not peak_a and not matches_a:
+        return f"fss_compare error: no player found for '{name_a_raw}'."
+    if not peak_b and not matches_b:
+        return f"fss_compare error: no player found for '{name_b_raw}'."
+
+    if snapshot:
+        world_records = await github_cache_fetcher.fetch_world_records_for_date(snapshot)
+    else:
+        world_records = await github_cache_fetcher.fetch_current_world_records()
+    if not world_records:
+        return "fss_compare error: could not load world records"
+
+    ce = ce_aggregates.normalize_ce(ce_display)
+    world_records = {
+        key: runs
+        for key, runs in world_records.items()
+        if dm.category_allowed_for_ce_display(key, ce)
+    }
+    cog = _fss_cog()
+    held_a = cog._player_hold_map(world_records, name_a)
+    held_b = cog._player_hold_map(world_records, name_b)
+    keys_a = set(held_a)
+    keys_b = set(held_b)
+    only_a = sorted(keys_a - keys_b)
+    only_b = sorted(keys_b - keys_a)
+    shared = sorted(keys_a & keys_b)
+    total = sum(1 for runs in world_records.values() if runs)
+    count_a = len(keys_a)
+    count_b = len(keys_b)
+    pct_a = round((count_a / total) * 100, 2) if total else 0.0
+    pct_b = round((count_b / total) * 100, 2) if total else 0.0
+    when = snapshot or await github_cache_fetcher.get_most_recent_date() or "current"
+    lines = [
+        f"FastSnakeStats compare: {name_a} vs {name_b}",
+        f"Date: {when} (CE {ce})",
+        f"{name_a}: {count_a} WRs ({pct_a:.2f}%)",
+        f"{name_b}: {count_b} WRs ({pct_b:.2f}%)",
+        f"Unique {name_a}: {len(only_a)} · Unique {name_b}: {len(only_b)} · Shared/tied: {len(shared)}",
+    ]
+
+    def _append_holds(title: str, keys: List[str]) -> None:
+        shown = keys[:COMPARE_HOLD_LIMIT]
+        if not shown:
+            lines.append(f"{title}: none")
+            return
+        lines.append(f"{title}:")
+        for key in shown:
+            lines.append(f"- {dm.format_category_key(key, with_icons=False)}")
+        leftover = len(keys) - len(shown)
+        if leftover:
+            lines.append(f"... {leftover} more")
+
+    _append_holds(f"Only {name_a}", only_a)
+    _append_holds(f"Only {name_b}", only_b)
+    _append_holds("Shared/tied", shared)
+    lines.append(f"Source: {FSS_SITE}")
+    return _trim("\n".join(lines))
+
+
+async def _career_async(player: str, tied: Optional[str], ce_display: Optional[str]) -> str:
+    name = str(player or "").strip()
+    if not name:
+        return "fss_career error: missing player name"
+    resolved, matches = await _resolve_player_name(name)
+    ce = ce_aggregates.normalize_ce(ce_display)
+    tied_mode = _tied_mode(tied)
+    rows = await _fss_cog()._get_career_rows(ce)
+    if rows is None:
+        return "fss_career error: career data unavailable"
+
+    needle = resolved.lower()
+    exact = [row for row in rows if (row.get("playerName") or "").lower() == needle]
+    partial = [
+        row
+        for row in rows
+        if needle and needle in (row.get("playerName") or "").lower()
+    ]
+    chosen = exact or partial
+    if not chosen:
+        hint = ""
+        if matches:
+            hint = " Did you mean: " + ", ".join(matches[:5]) + "?"
+        return f"fss_career error: no career data for '{name}'.{hint}"
+
+    cog = _fss_cog()
+    lines = [f"FastSnakeStats career (CE {ce}, {tied_mode} holds):"]
+    for row in chosen[:3]:
+        metrics = cog._career_metrics(row, tied_mode)
+        player_name = row.get("playerName") or resolved
+        lines.append(f"Player: {player_name}")
+        lines.append(f"WR-days: {metrics.get('wrDays') or 0}")
+        best = _career_hold_text(metrics.get("bestAll"))
+        standing = _career_hold_text(metrics.get("bestStanding"))
+        lines.append(f"Best hold: {best or 'none'}")
+        lines.append(f"Best standing: {standing or 'none'}")
+    if len(chosen) > 3:
+        lines.append(f"... {len(chosen) - 3} more name matches")
+    lines.append(f"Source: {FSS_SITE}")
+    return _trim("\n".join(lines))
+
+
+def _match_unheld_tier(value: Any) -> Tuple[Optional[str], Optional[str]]:
+    raw = str(value or "").strip()
+    if not raw:
+        return None, None
+    if raw.lower() == "free":
+        return None, "tier Free is a joke filter; use Warmup, Easy, Medium, Hard, Mythic, Lottery, or Inhuman"
+    key = _norm(raw)
+    for tier in UNHELD_TIERS:
+        if _norm(tier) == key:
+            return tier, None
+    return None, "unknown tier"
+
+
+async def _unheld_async(args: Dict[str, Any]) -> str:
+    tier, tier_error = _match_unheld_tier(args.get("tier"))
+    if tier_error:
+        return f"fss_unheld error: {tier_error}"
+
+    apples = match_apples(args.get("apples")) if args.get("apples") else None
+    speed = match_speed(args.get("speed")) if args.get("speed") else None
+    size = match_size(args.get("size")) if args.get("size") else None
+    mode = match_mode(args.get("mode") or args.get("game_mode")) if (args.get("mode") or args.get("game_mode")) else None
+    run = match_run(args.get("run") or args.get("run_mode")) if (args.get("run") or args.get("run_mode")) else None
+    if args.get("apples") and not apples:
+        return "fss_unheld error: unknown apples"
+    if args.get("speed") and not speed:
+        return "fss_unheld error: unknown speed"
+    if args.get("size") and not size:
+        return "fss_unheld error: unknown size"
+    if (args.get("mode") or args.get("game_mode")) and not mode:
+        return "fss_unheld error: unknown mode"
+    if (args.get("run") or args.get("run_mode")) and not run:
+        return "fss_unheld error: unknown run"
+
+    unheld_data = await github_cache_fetcher.get_unheld(tier)
+    if unheld_data is None:
+        return "fss_unheld error: unheld categories unavailable"
+
+    ce = ce_aggregates.normalize_ce(args.get("ce_display"))
+    rows = _fss_cog()._filter_category_rows(
+        unheld_data.get("rows") or [],
+        game_mode=mode,
+        apple_amount=apples,
+        speed=speed,
+        size=size,
+        run_mode=run,
+        ce_display=ce,
+    )
+    limit = _hold_limit(args.get("limit"), UNHELD_LIMIT_DEFAULT, UNHELD_LIMIT_MAX)
+    lines = [
+        f"FastSnakeStats unheld categories (CE {ce}, easiest first)",
+        f"Total unheld: {unheld_data.get('total', len(unheld_data.get('rows') or []))}",
+        f"Matching: {len(rows)}",
+    ]
+    if tier:
+        lines.append(f"Tier: {tier}")
+    shown = rows[:limit]
+    if not shown:
+        lines.append("No unheld categories for those filters.")
+    for index, item in enumerate(shown, 1):
+        category = item.get("category") or ""
+        label = dm.format_category_key(category, with_icons=False) if category else "?"
+        score = item.get("score")
+        score_text = f", score {score}" if score is not None else ""
+        lines.append(f"{index}. {label} — {item.get('tier') or '?'}{score_text}")
+    leftover = len(rows) - len(shown)
+    if leftover:
+        lines.append(f"... {leftover} more")
+    lines.append(f"Source: {FSS_SITE}")
+    return _trim("\n".join(lines))
+
+
+def fss_compare(
+    player_a: str,
+    player_b: str,
+    date: Optional[str] = None,
+    ce_display: Optional[str] = None,
+) -> str:
+    try:
+        return _run_coro(_compare_async(player_a, player_b, date, ce_display))
+    except Exception as exc:
+        return f"fss_compare error: {type(exc).__name__}"
+
+
+def fss_career(
+    player: str,
+    tied: Optional[str] = None,
+    ce_display: Optional[str] = None,
+) -> str:
+    try:
+        return _run_coro(_career_async(player, tied, ce_display))
+    except Exception as exc:
+        return f"fss_career error: {type(exc).__name__}"
+
+
+def fss_unheld(**kwargs: Any) -> str:
+    try:
+        return _run_coro(_unheld_async(kwargs))
+    except Exception as exc:
+        return f"fss_unheld error: {type(exc).__name__}"

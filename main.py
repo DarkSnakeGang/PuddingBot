@@ -9,7 +9,15 @@ from dotenv import load_dotenv
 import discord
 from discord import Intents, Message, Object, NotFound, Forbidden, HTTPException, File
 from discord.ext import commands
-from chat import get_response, is_allowed_poi_message, mentions_67, parse_how_many_records_player, visible_text
+from chat import (
+    format_reply_context,
+    get_response,
+    is_allowed_poi_message,
+    mentions_67,
+    mentions_bot,
+    parse_how_many_records_player,
+    visible_text,
+)
 from chat.gpt import bind_async_loop
 import data_management as dm
 import asyncio
@@ -106,6 +114,60 @@ def is_poi_channel(channel) -> bool:
         return str(getattr(channel, 'id', '')) == str(POI_CHANNEL_ID)
     return str(channel) == POI_CHANNEL_NAME
 
+def _reply_author_name(author) -> str:
+    if author is None:
+        return "Unknown"
+    name = getattr(author, "display_name", None) or getattr(author, "name", None)
+    text = str(name or "").strip()
+    return text or "Unknown"
+
+
+def _reply_message_text(resolved) -> str:
+    text = getattr(resolved, "clean_content", None)
+    if text is None:
+        text = getattr(resolved, "content", None)
+    body = str(text or "").strip()
+    attachments = getattr(resolved, "attachments", None) or []
+    if not body and attachments:
+        return "(attachment)"
+    return body
+
+
+async def resolve_replied_to_context(message: Message) -> Optional[str]:
+    """Fetch the one message this Discord reply points at. Never follows nested replies."""
+    reference = getattr(message, "reference", None)
+    if reference is None:
+        return None
+    resolved = getattr(reference, "resolved", None)
+    deleted_type = getattr(discord, "DeletedReferencedMessage", ())
+    if resolved is not None and deleted_type and isinstance(resolved, deleted_type):
+        return format_reply_context("", "", unavailable=True)
+    if resolved is None:
+        message_id = getattr(reference, "message_id", None)
+        if not message_id:
+            return format_reply_context("", "", unavailable=True)
+        channel = getattr(message, "channel", None)
+        channel_id = getattr(reference, "channel_id", None)
+        current_id = getattr(channel, "id", None)
+        try:
+            if channel_id and current_id and int(channel_id) != int(current_id):
+                channel = bot.get_channel(int(channel_id))
+                if channel is None:
+                    channel = await bot.fetch_channel(int(channel_id))
+            if channel is None or not hasattr(channel, "fetch_message"):
+                return format_reply_context("", "", unavailable=True)
+            resolved = await channel.fetch_message(int(message_id))
+        except (NotFound, Forbidden, HTTPException, TypeError, ValueError):
+            return format_reply_context("", "", unavailable=True)
+        except Exception as exc:
+            print(f"[llm] replied-to message lookup failed: {type(exc).__name__}")
+            return format_reply_context("", "", unavailable=True)
+    if resolved is None:
+        return format_reply_context("", "", unavailable=True)
+    author = getattr(resolved, "author", None)
+    return format_reply_context(_reply_author_name(author), _reply_message_text(resolved))
+
+
 # Message stuff
 async def send_message(message: Message, user_message: str, user="Nobody") -> None:
     if not user_message:
@@ -170,9 +232,18 @@ async def send_message(message: Message, user_message: str, user="Nobody") -> No
 
             typing_future = asyncio.run_coroutine_threadsafe(hold_typing(), loop)
 
+        reply_context = None
+        if mentions_bot(user_message):
+            reply_context = await resolve_replied_to_context(message)
+
         try:
             response = await asyncio.to_thread(
-                get_response, user_message, user, status_notify, on_llm_start
+                get_response,
+                user_message,
+                user,
+                status_notify,
+                on_llm_start,
+                reply_context,
             )
             if isinstance(response, PatternResult):
                 print("[PuddingBot]: " + response.content)

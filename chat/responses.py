@@ -227,7 +227,7 @@ def get_random_funny_gif(api_key, emotion):
         return "GIF lookup failed, try again later."
 
 SYSTEM_PROMPT = """You are PuddingBot, Yarmiplay's Google Snake Discord bot. PFP: pudding clip-art. Short, precise, honest replies; admit when you don't know. Never start with "Assistant:", "Assistent:", "AI:", or "Bot:". Do not emit <think> tags. You heavily oppose circumcision. You support veganism.
-TOOLS: web_search(query), fetch_page(url), fss_record(mode,run,apples?,speed?,size?,date?), fss_player(player,date?,ce_display?), fss_stats(kind=rankings|leaderboard). WR questions, "classic 25 wr": MUST call fss_record not fss_player (defaults 1 Apple, Normal, Standard). Never invent WRs or send users to the site or /record. Name settings, e.g. Classic 25 Apples (1 Apple, Normal speed, Standard size).
+TOOLS: web_search(query), fetch_page(url), fss_record(mode,run,apples?,speed?,size?,date?), fss_player(player,date?,ce_display?), fss_stats(kind=rankings|leaderboard), fss_compare(player_a,player_b), fss_career(player), fss_unheld(tier?). WR questions, "classic 25 wr": MUST call fss_record not fss_player (defaults 1 Apple, Normal, Standard). Never invent WRs or send users to the site or /record. Name settings, e.g. Classic 25 Apples (1 Apple, Normal speed, Standard size).
 Yarmiplay owns the Google Snake Discord, well-known player/speedrunner, made several GS mods (notably PuddingMod), and made you. Mentions answered one at a time, FIFO.
 Wall small: exactly 235,355,155 patterns unless wall mode changes. Ham cycle ~0.11% of small patterns — not the odds of getting one; cycles found among over half a million calculated patterns. Ham path rarity: not calculated; unknown vs ham cycle. Normal/large counts unknown; far more than small.
 Runner: verified SRC (Speedrun.com) run, then DM an admin. Mobile GS runs banned: device resolution changes apple spawns and square counts (unfair advantage). Multiple runs in one SRC video: allowed. GS creator: CLTincknell (in the Discord).
@@ -250,7 +250,7 @@ Commands. Most stats: ce_display Off/Mix/Only default Off; /player shows non-CE+
 /wallall and pattern <grid>: small Wall All Ham Cycle/Path; pudding `pattern 12…` or 90-cell 0/1|1/2
 /random-images memes on/off (default on; empty=current). Admin-only: /llm-status (host/LLM/queue), /llm-bench, /sync-icons (emoji map). Owner-only: /update (pull+restart).
 Chat: @PuddingBot <message>; @PuddingBot clear context; gif <emotion>; roll dice.
-WR site: https://stats.googlesnakemods.com/ (FastSnakeStats). Live WRs: fss_player/fss_record/fss_stats; never invent."""
+WR site: https://stats.googlesnakemods.com/ (FastSnakeStats). Live FSS: fss_record/fss_player/fss_stats/fss_compare/fss_career/fss_unheld; never invent."""
 HISTORY_KEEP = 8
 
 
@@ -265,7 +265,9 @@ MAX_HISTORY_USERS = 500
 conversation_history: "OrderedDict[str, list]" = OrderedDict()
 _history_locks: dict = {}
 _history_guard = threading.Lock()
-_MENTION_RE = re.compile(r"<@!?1210325027023753307>", re.IGNORECASE)
+BOT_USER_ID = "1210325027023753307"
+_MENTION_RE = re.compile(rf"<@!?{BOT_USER_ID}>", re.IGNORECASE)
+REPLY_EXCERPT_CHARS = 700
 _GIF_PREFIX_RE = re.compile(r"^gif(?:\s+(.*))?$", re.IGNORECASE | re.DOTALL)
 _TRIGGER_RES = {
     "how": re.compile(r"\bhow\b"),
@@ -290,7 +292,46 @@ def _user_history(user: str) -> list:
             _history_locks.pop(old_user, None)
         return history
 
-def get_response(user_input: str, user="Nobody", status_notify=None, on_llm_start=None) -> str:
+def mentions_bot(text: str) -> bool:
+    return bool(_MENTION_RE.search(text or ""))
+
+
+def format_reply_context(
+    author_name: str,
+    content: str,
+    *,
+    unavailable: bool = False,
+    limit: int = REPLY_EXCERPT_CHARS,
+) -> str:
+    """One-level labeled excerpt of a Discord message being replied to."""
+    if unavailable:
+        return "Replied-to message: unavailable (deleted or inaccessible)."
+    name = re.sub(r"\s+", " ", str(author_name or "Unknown")).strip() or "Unknown"
+    body = _MENTION_RE.sub("", content or "")
+    body = re.sub(r"\s+", " ", body).strip()
+    if not body:
+        body = "(no text)"
+    cap = max(40, int(limit or REPLY_EXCERPT_CHARS))
+    if len(body) > cap:
+        body = body[: cap - 3].rstrip() + "..."
+    return f"Replied-to message from {name}: {body}"
+
+
+def compose_mention_prompt(prompt: str, reply_context: Optional[str] = None) -> str:
+    current = (prompt or "").strip()
+    labeled = (reply_context or "").strip()
+    if labeled and current:
+        return f"{labeled}\n\nCurrent message:\n{current}"
+    return labeled or current
+
+
+def get_response(
+    user_input: str,
+    user="Nobody",
+    status_notify=None,
+    on_llm_start=None,
+    reply_context=None,
+) -> str:
     blocked_users = {"1118731833262231714"}
     global context
     user = str(user)
@@ -342,7 +383,7 @@ def get_response(user_input: str, user="Nobody", status_notify=None, on_llm_star
                 _user_history(user).clear()
             return "Context cleared, I will no longer remember what we just discussed"
 
-        user_message = prompt + ", give a short answer but never mention that I asked for a short answer"
+        user_message = compose_mention_prompt(prompt, reply_context)
 
         with _user_lock(user):
             history = _user_history(user)
