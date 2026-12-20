@@ -61,43 +61,47 @@ def _choose(**overrides):
 
 
 def test_catalog_shard_sizes_add_up():
-    default = llm_host.quant_by_name("UD-IQ2_XXS")
+    default = llm_host.quant_by_name("Q4_K_M")
     assert default is llm_host.QUANTS[0]
-    assert len(default.shards) == 2
-    assert "unsloth" in default.repo
-    assert default.shards[1].path.endswith("00002-of-00002.gguf")
+    assert default.download == 5027783488
+    assert default.resident == default.download
+    assert len(default.shards) == 1
+    assert default.shards[0].name == "Qwen3-8B-Q4_K_M.gguf"
+    assert "Qwen/Qwen3-8B-GGUF" in default.repo
     for quant in llm_host.QUANTS:
         assert sum(shard.size for shard in quant.shards) == quant.download
-        assert quant.resident < quant.download
-        assert llm_host.shard_url(quant, quant.shards[0]).startswith(quant.repo)
+        assert quant.resident == quant.download
+        url = llm_host.shard_url(quant, quant.shards[0])
+        assert url.startswith(quant.repo)
+        assert url.endswith(quant.shards[0].name)
 
 
-def test_default_quant_fits_sixteen_gib_and_refuses_twelve():
+def test_default_quant_fits_sixteen_gib_and_refuses_tiny_hosts():
     chosen = llm_host.quant_by_name(llm_host.DEFAULT_QUANT)
     assert chosen.resident + RESERVE <= 16 * GiB
-    assert chosen.resident + RESERVE > 12 * GiB
-    fits = _choose(mem_total=16 * GiB, disk_free=200 * GiB)
-    assert fits.quant.name == "UD-IQ2_XXS"
+    assert chosen.resident + RESERVE > 6 * GiB
+    fits = _choose(mem_total=16 * GiB, disk_free=40 * GiB)
+    assert fits.quant.name == "Q4_K_M"
     # A much larger host still stays on the default. There is no upgrade ladder.
-    assert _choose(mem_total=64 * GiB, disk_free=80 * GiB).quant.name == "UD-IQ2_XXS"
-    refused = _choose(mem_total=12 * GiB, disk_free=200 * GiB)
+    assert _choose(mem_total=64 * GiB, disk_free=80 * GiB).quant.name == "Q4_K_M"
+    refused = _choose(mem_total=6 * GiB, disk_free=40 * GiB)
     assert refused.quant is None
-    assert "UD-IQ2_XXS" in refused.reason
+    assert "Q4_K_M" in refused.reason
     assert "Nothing was downloaded" in refused.reason
-    tight_disk = _choose(mem_total=16 * GiB, disk_free=10 * GiB)
+    tight_disk = _choose(mem_total=16 * GiB, disk_free=2 * GiB)
     assert tight_disk.quant is None
     assert "Nothing was downloaded" in tight_disk.reason
 
 
 def test_forced_quant_does_not_fall_back_or_upgrade():
-    too_big = _choose(mem_total=16 * GiB, disk_free=200 * GiB, forced="Q8_0")
+    too_big = _choose(mem_total=8 * GiB, disk_free=40 * GiB, forced="Q8_0")
     assert too_big.quant is None
     assert "Q8_0" in too_big.reason
-    assert "UD-IQ2_XXS" not in too_big.reason
-    pinned = _choose(mem_total=64 * GiB, disk_free=80 * GiB, forced="Q2_K")
-    assert pinned.quant.name == "Q2_K"
-    hyphenated = _choose(mem_total=16 * GiB, disk_free=200 * GiB, forced="ud-iq2-xxs")
-    assert hyphenated.quant.name == "UD-IQ2_XXS"
+    assert "Q4_K_M" not in too_big.reason
+    pinned = _choose(mem_total=16 * GiB, disk_free=40 * GiB, forced="Q5_K_M")
+    assert pinned.quant.name == "Q5_K_M"
+    hyphenated = _choose(mem_total=16 * GiB, disk_free=40 * GiB, forced="q4-k-m")
+    assert hyphenated.quant.name == "Q4_K_M"
     unknown = _choose(forced="not-a-quant")
     assert unknown.quant is None
     assert unknown.fallback_from == "not-a-quant"
@@ -105,38 +109,38 @@ def test_forced_quant_does_not_fall_back_or_upgrade():
 
 
 def test_finished_download_does_not_need_spare_disk():
-    ud = llm_host.quant_by_name("UD-IQ2_XXS")
-    decision = _choose(mem_total=16 * GiB, disk_free=0, on_disk={"UD-IQ2_XXS": ud.download})
-    assert decision.quant.name == "UD-IQ2_XXS"
+    chosen = llm_host.quant_by_name("Q4_K_M")
+    decision = _choose(mem_total=16 * GiB, disk_free=0, on_disk={"Q4_K_M": chosen.download})
+    assert decision.quant.name == "Q4_K_M"
 
 
 def test_other_quant_files_count_as_reclaimable_space():
-    ud = llm_host.quant_by_name("UD-IQ2_XXS")
+    chosen = llm_host.quant_by_name("Q4_K_M")
     decision = _choose(
         mem_total=16 * GiB,
         disk_free=MARGIN,
-        on_disk={"UD-IQ2_XXS": 0},
-        reclaimable=ud.download,
+        on_disk={"Q4_K_M": 0},
+        reclaimable=chosen.download,
     )
-    assert decision.quant.name == "UD-IQ2_XXS"
+    assert decision.quant.name == "Q4_K_M"
 
 
 def test_prepare_deletes_other_quants_and_keeps_state(tmp_path):
     q4 = llm_host.quant_by_name("Q4_K_M")
-    q2 = llm_host.quant_by_name("Q2_K")
-    other = tmp_path / q4.shards[0].name
+    q8 = llm_host.quant_by_name("Q8_0")
+    other = tmp_path / q8.shards[0].name
     other.write_bytes(b"old-quant")
-    partial = tmp_path / (q4.shards[1].name + ".partial")
+    partial = tmp_path / (q8.shards[0].name + ".partial")
     partial.write_bytes(b"partial")
-    kept = tmp_path / q2.shards[0].name
+    kept = tmp_path / q4.shards[0].name
     kept.write_bytes(b"keep-me")
-    kept_partial = tmp_path / (q2.shards[0].name + ".partial")
+    kept_partial = tmp_path / (q4.shards[0].name + ".partial")
     kept_partial.write_bytes(b"resume")
     notes = tmp_path / "notes.txt"
     notes.write_text("leave this")
     state = tmp_path / "random_image_state.json"
     state.write_text("{}")
-    decision = llm_host.Decision(quant=q2, reason="")
+    decision = llm_host.Decision(quant=q4, reason="")
     llm_host.prepare_model_files(tmp_path, decision)
     assert not other.exists()
     assert not partial.exists()
@@ -314,22 +318,17 @@ def test_server_command_keeps_thinking_off_on_cpu():
     assert command[command.index("--reasoning") + 1] == "off"
     assert "--reasoning-effort" not in command
     assert command[command.index("-ngl") + 1] == "0"
-    assert command[command.index("--lazy-mode") + 1] == "on"
+    assert command[command.index("--lazy-mode") + 1] == "off"
     assert command[command.index("--load-mode") + 1] == "mmap"
+    assert command[command.index("--reasoning-budget") + 1] == "0"
+    assert command[command.index("--alias") + 1] == "qwen3"
     assert "--mlock" not in command
     assert "--min-p" not in command
     thinking = llm_host.server_command(Path("llama-server"), Path("model.gguf"), 18080, 4, 4096, "low")
     assert thinking[thinking.index("--reasoning") + 1] == "on"
     assert thinking[thinking.index("--reasoning-effort") + 1] == "low"
+    assert thinking[thinking.index("--reasoning-budget") + 1] == "-1"
     assert thinking[thinking.index("--presence-penalty") + 1] == "0.0"
-
-    iq_model = Path("Qwen4-35B-A3B-UD-IQ2_XXS-00001-of-00002.gguf")
-    iq = llm_host.server_command(Path("llama-server"), iq_model, 18080, 4, 4096, "off")
-    assert iq[iq.index("--min-p") + 1] == "0.01"
-    assert iq[iq.index("--presence-penalty") + 1] == "1.5"
-    iq_thinking = llm_host.server_command(Path("llama-server"), iq_model, 18080, 4, 4096, "low")
-    assert iq_thinking[iq_thinking.index("--min-p") + 1] == "0.01"
-    assert iq_thinking[iq_thinking.index("--presence-penalty") + 1] == "1.5"
 
 
 def test_chat_payload_disables_thinking_and_offers_tools():
@@ -341,6 +340,8 @@ def test_chat_payload_disables_thinking_and_offers_tools():
     )
     assert payload["chat_template_kwargs"] == {"reasoning_effort": "off", "enable_thinking": False}
     assert payload["temperature"] == 0.7
+    assert payload["model"] == "qwen3"
+    assert payload["messages"][0]["content"].endswith("/no_think")
     names = [tool["function"]["name"] for tool in payload["tools"]]
     assert names == ["web_search", "fetch_page"]
 
@@ -401,6 +402,7 @@ def test_prompt_asks_the_model_to_call_tools():
     assert "web_search" in text
     assert "fetch_page" in text
     assert "already injected" not in text
+    assert "<think>" in text
 
 
 def test_fetch_page_blocks_private_targets_and_strips_markup(monkeypatch):
@@ -767,3 +769,126 @@ def test_send_message_types_only_while_the_model_runs(monkeypatch):
     assert events[-1] == "exit"
     assert ("send", "answer") in events
     assert events.count("enter") == 2
+
+
+def test_qwen4_weights_and_stale_temps_are_removed(tmp_path):
+    old = tmp_path / "Qwen4-35B-A3B-UD-IQ2_XXS-00001-of-00002.gguf"
+    old.write_bytes(b"x" * 4096)
+    shard2 = tmp_path / "Qwen4-35B-A3B-UD-IQ2_XXS-00002-of-00002.gguf"
+    shard2.write_bytes(b"y" * 2048)
+    stale = tmp_path / "Qwen4-35B-A3B-UD-IQ2_XXS-00001-of-00002.gguf.partial"
+    stale.write_bytes(b"partial")
+    leftover_part = tmp_path / "download.part"
+    leftover_part.write_bytes(b"temp")
+    keep = tmp_path / "Qwen3-8B-Q4_K_M.gguf"
+    keep.write_bytes(b"keep-qwen3")
+    keep_partial = tmp_path / "Qwen3-8B-Q4_K_M.gguf.partial"
+    keep_partial.write_bytes(b"resume")
+    state = tmp_path / "random_image_state.json"
+    state.write_text("{}")
+    notes = tmp_path / "notes.txt"
+    notes.write_text("leave")
+
+    freed = llm_host.purge_previous_model_files(tmp_path)
+    assert freed >= 4096 + 2048
+    assert not old.exists()
+    assert not shard2.exists()
+    assert not stale.exists()
+    assert not leftover_part.exists()
+    assert keep.read_bytes() == b"keep-qwen3"
+    assert keep_partial.read_bytes() == b"resume"
+    assert state.read_text() == "{}"
+    assert notes.read_text() == "leave"
+
+
+def test_unavailable_state_recovers_when_health_returns_200(monkeypatch):
+    llm_host.set_status(
+        "unavailable",
+        "The AI model failed to start. The rest of the bot keeps running. Check the bot logs for [llm].",
+    )
+
+    class _Ok:
+        status_code = 200
+
+    monkeypatch.setattr(llm_host.requests, "get", lambda url, timeout=None: _Ok())
+    assert llm_host.recover_if_healthy("Qwen3-8B-Q4_K_M.gguf") is True
+    state, detail = llm_host.get_status()
+    assert state == "ready"
+    assert "Qwen3-8B" in detail
+
+    llm_host.set_status("unavailable", "still down")
+
+    def boom(url, timeout=None):
+        raise llm_host.requests.ConnectionError("down")
+
+    monkeypatch.setattr(llm_host.requests, "get", boom)
+    assert llm_host.recover_if_healthy() is False
+    assert llm_host.get_status()[0] == "unavailable"
+
+
+def test_chat_recovers_instead_of_staying_unavailable(monkeypatch):
+    llm_host.set_status("unavailable", "The AI model failed to start.")
+
+    class _Ok:
+        status_code = 200
+
+        def json(self):
+            return {"choices": [{"message": {"role": "assistant", "content": "hello"}}]}
+
+    monkeypatch.setattr(llm_host.requests, "get", lambda url, timeout=None: _Ok())
+    monkeypatch.setattr(llm_host.requests, "post", lambda url, json=None, timeout=None: _Ok())
+    message = llm_host.chat_completion([{"role": "user", "content": "hi"}], timeout=5)
+    assert message["content"] == "hello"
+    assert llm_host.get_status()[0] == "ready"
+
+
+def test_thinking_tags_are_stripped_from_replies():
+    raw = "<think>plan the answer</think>\nSnake is a game."
+    assert gpt.strip_thinking(raw) == "Snake is a game."
+    assert gpt._clean_reply("<think>secret</think>Hello") == "Hello"
+    assert "think" not in gpt._clean_reply("Hi <think>nope</think> there").lower()
+    assert gpt._clean_reply("<think>unclosed") == ""
+
+
+def test_reply_timeouts_are_generous_for_cpu(monkeypatch):
+    monkeypatch.delenv("LLM_TIMEOUT", raising=False)
+    monkeypatch.delenv("LLM_RETRY_TIMEOUT", raising=False)
+    first, retry = gpt._timeouts()
+    assert first == 600
+    assert retry == 900
+    assert llm_host.DOWNLOAD_STALL_TIMEOUT >= 300
+    assert llm_host.DOWNLOAD_CONNECT_TIMEOUT >= 60
+    assert llm_host.DEFAULT_LOAD_TIMEOUT >= 3600
+    monkeypatch.delenv("LLM_LOAD_TIMEOUT", raising=False)
+    assert llm_host.load_timeout() == 3600
+
+
+def test_load_window_timeout_is_still_loading_not_a_crash(tmp_path, monkeypatch):
+    class _Proc:
+        def poll(self):
+            return None
+
+    monkeypatch.setattr(llm_host, "server_is_healthy", lambda port=None, timeout=2: False)
+    monkeypatch.setattr(llm_host.time, "sleep", lambda _seconds: None)
+    log_path = tmp_path / "llama-server.log"
+    log_path.write_text("loading")
+    try:
+        llm_host.wait_until_healthy(18080, _Proc(), log_path, timeout_s=0)
+        raise AssertionError("expected still_loading")
+    except llm_host.LLMError as exc:
+        assert exc.kind == "still_loading"
+
+
+def test_tool_loop_strips_thinking_before_discord(monkeypatch):
+    llm_host.set_status("ready", "test")
+
+    def complete(messages, tools=None, timeout=None):
+        return {
+            "role": "assistant",
+            "content": "<think>I should search</think>The bot is ready.",
+        }
+
+    monkeypatch.setattr(llm_host, "chat_completion", complete)
+    reply = gpt.chat_with_gpt([{"role": "user", "content": "who are you?"}])
+    assert reply == "The bot is ready."
+    assert "<think>" not in reply

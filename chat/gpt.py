@@ -43,8 +43,8 @@ def _env_int(name: str, default: int, upper: int) -> int:
 
 
 def _timeouts() -> tuple:
-    first = _env_int("LLM_TIMEOUT", 180, 3600) or 180
-    retry = _env_int("LLM_RETRY_TIMEOUT", 300, 3600)
+    first = _env_int("LLM_TIMEOUT", 600, 3600) or 600
+    retry = _env_int("LLM_RETRY_TIMEOUT", 900, 3600)
     return first, max(first, retry)
 
 
@@ -399,11 +399,23 @@ _STANDALONE_ROLE_LINE_RE = re.compile(
     re.IGNORECASE,
 )
 _URL_RE = re.compile(r"https?://[^\s<>\]\)\"']+")
+_THINK_BLOCK_RE = re.compile(r"<think>.*?</think>", re.IGNORECASE | re.DOTALL)
+_THINK_OPEN_RE = re.compile(r"<think>.*", re.IGNORECASE | re.DOTALL)
+
+
+def strip_thinking(text: str) -> str:
+    if not text:
+        return ""
+    cleaned = _THINK_BLOCK_RE.sub("", text)
+    cleaned = _THINK_OPEN_RE.sub("", cleaned)
+    cleaned = cleaned.replace("</think>", "").replace("<think>", "")
+    return cleaned.strip()
 
 
 def _clean_reply(text: str) -> str:
     if not text:
         return ""
+    text = strip_thinking(text)
     lines = text.replace("\r\n", "\n").split("\n")
     while lines and (not lines[0].strip() or _STANDALONE_ROLE_LINE_RE.match(lines[0].strip())):
         lines.pop(0)
@@ -471,6 +483,7 @@ def _generate(messages: List[Dict[str, Any]], status_notify) -> str:
         message = _complete(working, TOOLS, timeout, retry_timeout, status_notify)
         calls = _tool_calls(message)
         content = message.get("content") if isinstance(message.get("content"), str) else ""
+        content = strip_thinking(content)
         assistant = {"role": "assistant", "content": content}
         if message.get("tool_calls"):
             assistant["tool_calls"] = message["tool_calls"]
@@ -498,7 +511,8 @@ def _generate(messages: List[Dict[str, Any]], status_notify) -> str:
             )
 
     message = _complete(working, None, timeout, retry_timeout, status_notify)
-    cleaned = _clean_reply((message.get("content") or "") if isinstance(message.get("content"), str) else "")
+    raw = (message.get("content") or "") if isinstance(message.get("content"), str) else ""
+    cleaned = _clean_reply(raw)
     return _with_sources(cleaned or "Sorry, I couldn't generate a response right now.", tool_chunks)
 
 
