@@ -1096,6 +1096,37 @@ def needs_fss_tool_retry(messages: List[Dict[str, Any]], reply: str) -> bool:
     return False
 
 
+def named_player_lookup(messages: List[Dict[str, Any]]) -> List[str]:
+    """Player names that need fss_player/fss_career rather than a category WR lookup."""
+    user_text = latest_user_text(messages)
+    players = mentioned_fss_players(user_text)
+    if not players:
+        return []
+    if looks_like_fss_query(user_text) and not looks_like_player_question(user_text):
+        return []
+    if looks_like_player_question(user_text) or not looks_like_fss_query(user_text):
+        return players
+    return players
+
+
+def retry_reminder_for(messages: List[Dict[str, Any]]) -> str:
+    players = named_player_lookup(messages)
+    if players:
+        names = ", ".join(players)
+        return (
+            f"Call fss_player now with player set to {names}. "
+            "Do not call fss_record for a player skill or WR-count question. "
+            "Answer only from that tool result."
+        )
+    return FSS_RETRY_REMINDER
+
+
+def player_tools_satisfied(messages: List[Dict[str, Any]], called_tools: List[str]) -> bool:
+    if not named_player_lookup(messages):
+        return True
+    return any(name in ("fss_player", "fss_career", "fss_compare") for name in called_tools)
+
+
 def _safe_unverified_reply(reply: str) -> str:
     if looks_like_unverified_wr_reply(reply) or _SRC_RUN_URL_RE.search(reply or ""):
         return FSS_UNVERIFIED_REPLY
@@ -1183,6 +1214,7 @@ def _generate(messages: List[Dict[str, Any]], status_notify) -> str:
     rounds = _env_int("LLM_TOOL_ROUNDS", 3, 8)
     working: List[Dict[str, Any]] = [dict(message) for message in messages]
     tool_chunks: List[str] = []
+    called_tools: List[str] = []
     skipped_retry_used = False
     tool_choice: Optional[str] = None
     turns = 0
@@ -1215,14 +1247,31 @@ def _generate(messages: List[Dict[str, Any]], status_notify) -> str:
                         print("[llm] FSS tool-skip guardrail: retrying with a tool reminder")
                         if working and working[-1].get("role") == "assistant":
                             working.pop()
-                        working.append({"role": "user", "content": FSS_RETRY_REMINDER})
+                        working.append({"role": "user", "content": retry_reminder_for(messages)})
                         tool_choice = "required"
                         max_turns += 1
                         continue
                     print("[llm] FSS tool-skip guardrail: refusing unverified WR reply")
                     return _safe_unverified_reply(cleaned)
+                if tool_chunks and not player_tools_satisfied(messages, called_tools):
+                    print("[llm] FSS player guardrail: refusing answer without fss_player/fss_career")
+                    return FSS_UNVERIFIED_REPLY
                 return _with_sources(cleaned, tool_chunks)
             break
+        if named_player_lookup(messages) and not any(
+            call["name"] in ("fss_player", "fss_career", "fss_compare") for call in calls
+        ):
+            if not skipped_retry_used:
+                skipped_retry_used = True
+                print("[llm] FSS player guardrail: retrying for fss_player/fss_career")
+                if working and working[-1].get("role") == "assistant":
+                    working.pop()
+                working.append({"role": "user", "content": retry_reminder_for(messages)})
+                tool_choice = "required"
+                max_turns += 1
+                continue
+            print("[llm] FSS player guardrail: refusing wrong-tool player answer")
+            return FSS_UNVERIFIED_REPLY
         for call in calls:
             if call["name"] == "web_search":
                 _notify(status_notify, "Searching the web...")
@@ -1231,6 +1280,7 @@ def _generate(messages: List[Dict[str, Any]], status_notify) -> str:
             elif call["name"] in FSS_TOOL_NAMES:
                 _notify(status_notify, "Checking FastSnakeStats...")
             print(f"[llm] tool {call['name']}({call['arguments']})")
+            called_tools.append(call["name"])
             result = _run_tool(call["name"], call["arguments"])
             tool_chunks.append(result)
             wrapped = _fss_payload(result) if call["name"] in FSS_TOOL_NAMES else _untrusted(result)
@@ -1248,6 +1298,8 @@ def _generate(messages: List[Dict[str, Any]], status_notify) -> str:
     cleaned = _clean_reply(raw)
     if not tool_chunks and needs_fss_tool_retry(messages, cleaned):
         return _safe_unverified_reply(cleaned)
+    if not player_tools_satisfied(messages, called_tools):
+        return FSS_UNVERIFIED_REPLY
     return _with_sources(cleaned or "Sorry, I couldn't generate a response right now.", tool_chunks)
 
 

@@ -2617,7 +2617,8 @@ def test_player_name_guardrail_retries_spacedoge_lookup(monkeypatch):
                 "role": "assistant",
                 "content": "SpaceDoge currently holds 4 world records.",
             }
-        if tool_choice == "required" or gpt.FSS_RETRY_REMINDER in str(messages[-1].get("content") or ""):
+        last = str(messages[-1].get("content") or "")
+        if tool_choice == "required" or gpt.FSS_RETRY_REMINDER in last or "Call fss_player now" in last:
             return {
                 "role": "assistant",
                 "content": "",
