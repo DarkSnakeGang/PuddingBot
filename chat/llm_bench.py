@@ -52,11 +52,14 @@ def format_turn_line(label: str, timing: Optional[Dict[str, Any]]) -> str:
     )
 
 
-def verdict_for(wall_s: Optional[float]) -> str:
+def verdict_for(wall_s: Optional[float], model: Optional[str] = None) -> str:
     if wall_s is None:
         return "UNKNOWN (no Turn 1 wall time)"
     if float(wall_s) < TARGET_SECONDS:
         return "PASS (<60s)"
+    current = (model or llm_host.DEFAULT_MODEL).strip()
+    if current == "Qwen3-4B" or current.endswith("4B"):
+        return "SLOW (>60s) — consider a smaller quant"
     return "SLOW (>60s) — consider Qwen3-4B"
 
 
@@ -72,7 +75,7 @@ def format_bench_report(
         f"- Model: {model} / {quant}",
         format_turn_line("Turn 1", turn1),
         format_turn_line("Turn 2 (warm cache)", turn2),
-        f"- Verdict: {verdict_for(wall if wall is None else float(wall))}",
+        f"- Verdict: {verdict_for(wall if wall is None else float(wall), model)}",
     ]
     return _clip("\n".join(lines))
 

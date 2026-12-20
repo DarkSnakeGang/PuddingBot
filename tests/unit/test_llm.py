@@ -63,11 +63,11 @@ def _choose(**overrides):
 def test_catalog_shard_sizes_add_up():
     default = llm_host.quant_by_name("Q4_K_M")
     assert default is llm_host.QUANTS[0]
-    assert default.download == 5027783488
+    assert default.download == 2497280256
     assert default.resident == default.download
     assert len(default.shards) == 1
-    assert default.shards[0].name == "Qwen3-8B-Q4_K_M.gguf"
-    assert "Qwen/Qwen3-8B-GGUF" in default.repo
+    assert default.shards[0].name == "Qwen3-4B-Q4_K_M.gguf"
+    assert "Qwen/Qwen3-4B-GGUF" in default.repo
     for quant in llm_host.QUANTS:
         assert sum(shard.size for shard in quant.shards) == quant.download
         assert quant.resident == quant.download
@@ -79,12 +79,12 @@ def test_catalog_shard_sizes_add_up():
 def test_default_quant_fits_sixteen_gib_and_refuses_tiny_hosts():
     chosen = llm_host.quant_by_name(llm_host.DEFAULT_QUANT)
     assert chosen.resident + RESERVE <= 16 * GiB
-    assert chosen.resident + RESERVE > 6 * GiB
+    assert chosen.resident + RESERVE > 4 * GiB
     fits = _choose(mem_total=16 * GiB, disk_free=40 * GiB)
     assert fits.quant.name == "Q4_K_M"
     # A much larger host still stays on the default. There is no upgrade ladder.
     assert _choose(mem_total=64 * GiB, disk_free=80 * GiB).quant.name == "Q4_K_M"
-    refused = _choose(mem_total=6 * GiB, disk_free=40 * GiB)
+    refused = _choose(mem_total=4 * GiB, disk_free=40 * GiB)
     assert refused.quant is None
     assert "Q4_K_M" in refused.reason
     assert "Nothing was downloaded" in refused.reason
@@ -94,7 +94,7 @@ def test_default_quant_fits_sixteen_gib_and_refuses_tiny_hosts():
 
 
 def test_forced_quant_does_not_fall_back_or_upgrade():
-    too_big = _choose(mem_total=8 * GiB, disk_free=40 * GiB, forced="Q8_0")
+    too_big = _choose(mem_total=5 * GiB, disk_free=40 * GiB, forced="Q8_0")
     assert too_big.quant is None
     assert "Q8_0" in too_big.reason
     assert "Q4_K_M" not in too_big.reason
@@ -1115,9 +1115,13 @@ def test_qwen4_weights_and_stale_temps_are_removed(tmp_path):
     stale.write_bytes(b"partial")
     leftover_part = tmp_path / "download.part"
     leftover_part.write_bytes(b"temp")
-    keep = tmp_path / "Qwen3-8B-Q4_K_M.gguf"
+    old_8b = tmp_path / "Qwen3-8B-Q4_K_M.gguf"
+    old_8b.write_bytes(b"old-8b" * 100)
+    old_8b_partial = tmp_path / "Qwen3-8B-Q4_K_M.gguf.partial"
+    old_8b_partial.write_bytes(b"old-partial")
+    keep = tmp_path / "Qwen3-4B-Q4_K_M.gguf"
     keep.write_bytes(b"keep-qwen3")
-    keep_partial = tmp_path / "Qwen3-8B-Q4_K_M.gguf.partial"
+    keep_partial = tmp_path / "Qwen3-4B-Q4_K_M.gguf.partial"
     keep_partial.write_bytes(b"resume")
     state = tmp_path / "random_image_state.json"
     state.write_text("{}")
@@ -1130,6 +1134,8 @@ def test_qwen4_weights_and_stale_temps_are_removed(tmp_path):
     assert not shard2.exists()
     assert not stale.exists()
     assert not leftover_part.exists()
+    assert not old_8b.exists()
+    assert not old_8b_partial.exists()
     assert keep.read_bytes() == b"keep-qwen3"
     assert keep_partial.read_bytes() == b"resume"
     assert state.read_text() == "{}"
@@ -1146,10 +1152,10 @@ def test_unavailable_state_recovers_when_health_returns_200(monkeypatch):
         status_code = 200
 
     monkeypatch.setattr(llm_host.requests, "get", lambda url, timeout=None: _Ok())
-    assert llm_host.recover_if_healthy("Qwen3-8B-Q4_K_M.gguf") is True
+    assert llm_host.recover_if_healthy("Qwen3-4B-Q4_K_M.gguf") is True
     state, detail = llm_host.get_status()
     assert state == "ready"
-    assert "Qwen3-8B" in detail
+    assert "Qwen3-4B" in detail
 
     llm_host.set_status("unavailable", "still down")
 
@@ -1327,7 +1333,7 @@ def test_llm_status_includes_last_reply_when_timing_exists(tmp_path, monkeypatch
         app_dir=tmp_path,
         model_directory=tmp_path,
     )
-    llm_host.set_status("ready", "Qwen3-8B-Q4_K_M.gguf")
+    llm_host.set_status("ready", "Qwen3-4B-Q4_K_M.gguf")
     text = format_llm_status(specs, health=(True, "healthy"), weights=[])
     assert "Last reply: 18.42s wall, prompt 1840 tok (120 cached) at 42.1 tok/s, output 86 tok at 8.3 tok/s" in text
     llm_host.clear_last_timing()
@@ -1386,7 +1392,7 @@ def test_llm_bench_formats_cold_and_warm_pass(monkeypatch):
     assert calls[0]["tools"] is not None
     names = [tool["function"]["name"] for tool in calls[0]["tools"]]
     assert names == ["web_search", "fetch_page", "fss_player", "fss_record", "fss_stats"]
-    assert "Qwen3-8B" in text
+    assert "Qwen3-4B" in text
     assert "Q4_K_M" in text
     assert "Turn 1: 18.42s wall" in text
     assert "prompt 2104 tok (0 cached) at 38.2 tok/s" in text
@@ -1401,14 +1407,15 @@ def test_llm_bench_slow_verdict_when_turn1_exceeds_sixty(monkeypatch):
     from chat.llm_bench import format_bench_report, run_llm_bench, verdict_for
 
     assert verdict_for(59.99) == "PASS (<60s)"
-    assert verdict_for(60.0) == "SLOW (>60s) — consider Qwen3-4B"
+    assert verdict_for(60.0) == "SLOW (>60s) — consider a smaller quant"
+    assert verdict_for(60.0, "Qwen3-8B") == "SLOW (>60s) — consider Qwen3-4B"
     report = format_bench_report(
-        "Qwen3-8B",
+        "Qwen3-4B",
         "Q4_K_M",
         {"wall_s": 71.5, "cache_n": 0, "prompt_n": 2000, "prompt_per_second": 30.0, "predicted_n": 80, "predicted_per_second": 5.0},
         {"wall_s": 12.0, "cache_n": 1900, "prompt_n": 40, "prompt_per_second": 180.0, "predicted_n": 30, "predicted_per_second": 5.2},
     )
-    assert "SLOW (>60s) — consider Qwen3-4B" in report
+    assert "SLOW (>60s) — consider a smaller quant" in report
 
     slow = {
         "wall_s": 71.5,
@@ -1429,7 +1436,7 @@ def test_llm_bench_slow_verdict_when_turn1_exceeds_sixty(monkeypatch):
     _ready_bench(monkeypatch, [slow, warm])
     text = run_llm_bench()
     assert "Turn 1: 71.50s wall" in text
-    assert "SLOW (>60s) — consider Qwen3-4B" in text
+    assert "SLOW (>60s) — consider a smaller quant" in text
     assert "PASS (<60s)" not in text
 
 
@@ -1882,3 +1889,98 @@ def test_fss_tool_loop_survives_lookup_errors(monkeypatch):
     )
     assert "could not find that world record" in reply
     assert any("Checking FastSnakeStats" in note for note in notes)
+
+
+def test_quant_catalog_includes_verified_qwen3_4b_sizes():
+    expected = {
+        "Q4_K_M": 2497280256,
+        "Q5_0": 2823710976,
+        "Q5_K_M": 2889513184,
+        "Q6_K": 3306260704,
+        "Q8_0": 4280404704,
+    }
+    for name, size in expected.items():
+        quant = llm_host.quant_by_name(name)
+        assert quant is not None
+        assert quant.download == size
+        assert quant.shards[0].name == f"Qwen3-4B-{name}.gguf"
+        assert "Qwen/Qwen3-4B-GGUF" in quant.repo
+
+
+def test_recover_if_healthy_leaves_warming_alone(monkeypatch):
+    llm_host.set_status("warming", "warming KV cache...")
+
+    class _Ok:
+        status_code = 200
+
+    monkeypatch.setattr(llm_host.requests, "get", lambda url, timeout=None: _Ok())
+    assert llm_host.recover_if_healthy("should-not-apply") is False
+    state, detail = llm_host.get_status()
+    assert state == "warming"
+    assert "warming KV cache" in detail
+
+    llm_host.set_status("loading", "starting llama-server")
+    assert llm_host.recover_if_healthy("Qwen3-4B-Q4_K_M.gguf") is True
+    assert llm_host.get_status()[0] == "ready"
+
+
+def test_warmup_sends_real_prompt_tools_and_does_not_overwrite_timing(monkeypatch):
+    from chat.gpt import TOOLS
+    from chat.responses import clear_context
+
+    llm_host.clear_last_timing()
+    llm_host.record_last_timing({"wall_s": 9.5, "prompt_n": 12, "cache_n": 0, "predicted_n": 4})
+    before = llm_host.get_last_timing()
+    seen = {}
+
+    class _Resp:
+        status_code = 200
+        text = ""
+
+        def json(self):
+            return {
+                "choices": [{"message": {"role": "assistant", "content": "x"}}],
+                "timings": {"prompt_n": 1800, "cache_n": 0, "predicted_n": 1},
+                "usage": {"prompt_tokens": 1800, "completion_tokens": 1, "total_tokens": 1801},
+            }
+
+    def post(url, json=None, timeout=None):
+        seen["url"] = url
+        seen["payload"] = json
+        seen["timeout"] = timeout
+        return _Resp()
+
+    monkeypatch.setattr(llm_host.requests, "post", post)
+    llm_host.warmup_kv_cache(timeout=30)
+    payload = seen["payload"]
+    assert seen["url"].endswith("/v1/chat/completions")
+    assert payload["max_tokens"] == 1
+    assert payload["chat_template_kwargs"]["enable_thinking"] is False
+    assert payload["messages"][0] == clear_context()[0]
+    assert payload["messages"][-1]["role"] == "user"
+    assert payload["messages"][-1]["content"].startswith("hi")
+    assert "/no_think" in payload["messages"][-1]["content"]
+    assert payload["tools"] == list(TOOLS)
+    assert llm_host.get_last_timing() == before
+    llm_host.clear_last_timing()
+
+
+def test_warmup_failure_still_marks_ready_when_server_healthy(monkeypatch):
+    llm_host.set_status("loading", "starting llama-server")
+
+    def boom(timeout=None):
+        raise llm_host.LLMError("warmup exploded", kind="http")
+
+    monkeypatch.setattr(llm_host, "warmup_kv_cache", boom)
+    monkeypatch.setattr(llm_host, "server_is_healthy", lambda port=None, timeout=2: True)
+    llm_host.mark_ready_after_warmup(Path("Qwen3-4B-Q4_K_M.gguf"))
+    state, detail = llm_host.get_status()
+    assert state == "ready"
+    assert "Qwen3-4B" in detail
+
+
+def test_user_status_message_covers_warming():
+    llm_host.set_status("warming", "warming KV cache...")
+    text = llm_host.user_status_message()
+    assert text is not None
+    assert "warming up" in text.lower()

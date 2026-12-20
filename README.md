@@ -1,11 +1,11 @@
 # PuddingBot
 
-PuddingBot is a Discord bot designed for the Google Snake gaming community. Chat replies run locally on CPU with the official Qwen3-8B model through llama.cpp.
+PuddingBot is a Discord bot designed for the Google Snake gaming community. Chat replies run locally on CPU with the official Qwen3-4B model through llama.cpp.
 
 ## Features
 
 - **Discord Integration**: Full Discord bot functionality with message handling
-- **Local AI**: Official Qwen3-8B on CPU via llama.cpp. The model downloads in the background on first run and the bot stays online while that happens.
+- **Local AI**: Official Qwen3-4B on CPU via llama.cpp. The model downloads in the background on first run and the bot stays online while that happens.
 - **Google Snake Expertise**: Extensive knowledge about Google Snake mechanics, speedrunning, and community
 - **Wall Pattern Solver**: Advanced algorithm to solve wall patterns in Google Snake
 - **GIF Responses**: KLIPY API integration for animated responses
@@ -54,7 +54,7 @@ The Docker container includes:
 - **Ubuntu 22.04** base image
 - **Python 3** with all required dependencies
 - A **llama.cpp CPU build** downloaded on first start into the model volume (no extra pip packages)
-- **Qwen3-8B** Q4_K_M from the official `Qwen/Qwen3-8B-GGUF` repo (about 4.7 GiB). Leftover Qwen4-35B weights are deleted on startup. If that quant does not fit RAM or disk, nothing is downloaded and chat says so.
+- **Qwen3-4B** Q4_K_M from the official `Qwen/Qwen3-4B-GGUF` repo (about 2.3 GiB). Leftover Qwen3-8B and Qwen4-35B weights are deleted on startup. After llama-server is healthy, a silent KV-cache warmup runs with the real system prompt and tools. If that quant does not fit RAM or disk, nothing is downloaded and chat says so.
 
 ## Configuration
 
@@ -83,7 +83,7 @@ Optional `.env` settings (defaults in parentheses):
 
 ## AI Integration
 
-Chat runs on llama.cpp (`llama-server`, CPU only). The default model is the official Qwen3-8B Q4_K_M GGUF (5,027,783,488 bytes, about 4.7 GiB). RAM counted for the check is that file plus a 2.5 GiB reserve (about 7.2 GiB). Disk is the download plus a 3 GiB margin. Thinking is off (`--reasoning off`, `--reasoning-budget 0`, `enable_thinking: false`, `/no_think`, and `<think>` tags stripped). The model can call `web_search` and `fetch_page`. Search tries DuckDuckGo, then DuckDuckGo instant answers, then Bing's public RSS if those are empty. `SEARCH_API_URL` (and optional `SEARCH_API_KEY`) replaces that. Pages are fetched with the existing public-URL checks (no private or metadata addresses). Replies that used the web include the source links. Discord shows typing only while a mention is being answered, including while a tool runs, plus a short "Searching the web..." or "Opening a page..." message. Mentions are answered one at a time in arrival order. A mention that has to wait is told its place in line. If that waiting line is full, the bot says so and asks the person to try again.
+Chat runs on llama.cpp (`llama-server`, CPU only). The default model is the official Qwen3-4B Q4_K_M GGUF (2,497,280,256 bytes, about 2.3 GiB). RAM counted for the check is that file plus a 2.5 GiB reserve (about 4.8 GiB). Disk is the download plus a 3 GiB margin. After `/health` returns 200, the bot sends one silent warmup request (`max_tokens=1`) with the real system prompt and tools so later replies reuse the KV cache. Status stays `warming` during that request. Thinking is off (`--reasoning off`, `--reasoning-budget 0`, `enable_thinking: false`, `/no_think`, and `<think>` tags stripped). The model can call `web_search` and `fetch_page`. Search tries DuckDuckGo, then DuckDuckGo instant answers, then Bing's public RSS if those are empty. `SEARCH_API_URL` (and optional `SEARCH_API_KEY`) replaces that. Pages are fetched with the existing public-URL checks (no private or metadata addresses). Replies that used the web include the source links. Discord shows typing only while a mention is being answered, including while a tool runs, plus a short "Searching the web..." or "Opening a page..." message. Mentions are answered one at a time in arrival order. A mention that has to wait is told its place in line. If that waiting line is full, the bot says so and asks the person to try again.
 
 ## Commands
 
@@ -103,7 +103,7 @@ Chat runs on llama.cpp (`llama-server`, CPU only). The default model is the offi
 /
   main.py, start.sh, Dockerfile, requirements.txt
   data_management.py, github_cache_fetcher.py
-  chat/          Message replies, host specs, and the local Qwen3-8B server
+  chat/          Message replies, host specs, and the local Qwen3-4B server
   cogs/          Discord slash/context command extensions
   wall/          Wall All solver, renderer, Discord stream updates
   native/        C Warnsdorff DFS extension (warnsdorff_c)
@@ -118,10 +118,10 @@ Wall All path search uses the native C DFS when `warnsdorff_c` is installed
 
 ## Troubleshooting
 
-1. **Model still downloading**: Discord comes up immediately. Chat replies say the model is warming up until the download finishes. Progress is in the container logs (`[llm]`).
-2. **Not enough RAM or disk**: Qwen3-8B Q4_K_M needs about 7.2 GiB of RAM (4.7 GiB of weights plus 2.5 GiB reserved) and about 7.7 GiB free (4.7 GiB download plus 3 GiB left over). The current 15.6 GiB host fits easily. If it does not fit, nothing is downloaded and chat explains why. Setting `LLM_QUANT` does not switch to a different size automatically.
+1. **Model still downloading or warming**: Discord comes up immediately. Chat replies say the model is warming up until the download, load, and KV-cache warmup finish. Progress is in the container logs (`[llm]`). `/llm-status` shows `warming` during the silent warmup.
+2. **Not enough RAM or disk**: Qwen3-4B Q4_K_M needs about 4.8 GiB of RAM (2.3 GiB of weights plus 2.5 GiB reserved) and about 5.3 GiB free (2.3 GiB download plus 3 GiB left over). The current 15.6 GiB host fits easily. If it does not fit, nothing is downloaded and chat explains why. Setting `LLM_QUANT` does not switch to a different size automatically.
 3. **Discord connection issues**: Verify your Discord token is correct
-4. **Old Ollama / Qwen4 files**: On startup the bot deletes Ollama blobs, leftover `Qwen4-35B-A3B-*.gguf` weights, and stale temp downloads, then logs how many bytes that freed. Bot state files are left alone.
+4. **Old Ollama / Qwen3-8B / Qwen4 files**: On startup the bot deletes Ollama blobs, leftover `Qwen3-8B-*.gguf` and `Qwen4-35B-A3B-*.gguf` weights, and stale temp downloads, then logs how many bytes that freed. Bot state files are left alone.
 
 ## Development
 
