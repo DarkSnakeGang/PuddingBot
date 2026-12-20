@@ -435,7 +435,7 @@ def test_system_prompt_stays_compact_and_keeps_key_facts():
         "Fear",
         "Slot Machine",
         "Hamilton tour solver",
-        "1a/3a/5a/dice/bomb",
+        "1a/3a/5a/10a/Dice/Bomb/Tally",
         "ChessMod by Yarmiplay",
         "/record",
         "/player",
@@ -452,6 +452,8 @@ def test_system_prompt_stays_compact_and_keeps_key_facts():
     assert "28s485ms" not in text
     assert "28.485" not in text
     assert "28s485" not in text
+    for count in ("1a", "3a", "5a", "10a", "Dice", "Bomb", "Tally"):
+        assert count in text
 
 
 def test_max_output_tokens_default_and_env(monkeypatch):
@@ -1571,6 +1573,10 @@ def test_fss_tool_schemas_are_compact_and_valid():
     assert "Normal" in record["description"]
     assert "Standard" in record["description"]
     assert "1a in apples" in record["description"]
+    apples_desc = record["parameters"]["properties"]["apples"]["description"]
+    assert "1a/3a/5a/10a/Dice/Bomb/Tally" in apples_desc
+    for count in ("1a", "3a", "5a", "10a", "Dice", "Bomb", "Tally"):
+        assert count in apples_desc
 
 
 def test_fss_tool_dispatch_calls_each_lookup(monkeypatch):

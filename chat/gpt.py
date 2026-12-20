@@ -225,7 +225,7 @@ TOOLS = [
                 "properties": {
                     "mode": {"type": "string", "description": "Mode, e.g. Classic"},
                     "run": {"type": "string", "description": "25/50/100/All/HS"},
-                    "apples": {"type": "string", "description": "Optional count or 1a. Default 1 Apple"},
+                    "apples": {"type": "string", "description": "Optional: 1a/3a/5a/10a/Dice/Bomb/Tally. Default 1 Apple"},
                     "speed": {"type": "string", "description": "Optional. Default Normal"},
                     "size": {"type": "string", "description": "Optional. Default Standard"},
                     "date": {"type": "string", "description": "Optional YYYY-MM-DD only"},
