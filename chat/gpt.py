@@ -231,16 +231,19 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "fss_record",
-            "description": "World record for one category.",
+            "description": (
+                "Get live world record holder and time for a Google Snake mode/run. "
+                "Defaults when omitted: apples='1 Apple', speed='Normal', size='Standard'."
+            ),
             "parameters": {
                 "type": "object",
-                "required": ["mode", "apples", "speed", "size", "run"],
+                "required": ["mode", "run"],
                 "properties": {
-                    "mode": {"type": "string", "description": "Mode"},
-                    "apples": {"type": "string", "description": "Count or Tally"},
-                    "speed": {"type": "string", "description": "Slow|Normal|Fast"},
-                    "size": {"type": "string", "description": "Small|Standard|Large"},
+                    "mode": {"type": "string", "description": "Mode, e.g. Classic"},
                     "run": {"type": "string", "description": "25/50/100/All/HS"},
+                    "apples": {"type": "string", "description": "Optional. Default 1 Apple"},
+                    "speed": {"type": "string", "description": "Optional. Default Normal"},
+                    "size": {"type": "string", "description": "Optional. Default Standard"},
                     "date": {"type": "string", "description": "YYYY-MM-DD"},
                 },
             },
@@ -594,10 +597,10 @@ def _run_tool(name: str, args: Dict[str, Any]) -> str:
         if name == "fss_record":
             return fss_record(
                 args.get("mode") or args.get("game_mode"),
-                args.get("apples") or args.get("apple_amount") or args.get("apple"),
-                args.get("speed"),
-                args.get("size"),
-                args.get("run") or args.get("run_mode"),
+                apples=args.get("apples") or args.get("apple_amount") or args.get("apple"),
+                speed=args.get("speed"),
+                size=args.get("size"),
+                run=args.get("run") or args.get("run_mode"),
                 date=args.get("date"),
             )
         if name == "fss_stats":

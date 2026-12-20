@@ -244,11 +244,12 @@ async def _send_player_records_lookup(message: Message, target, queried_player: 
 async def on_ready() -> None:
     global _commands_synced
     print(f'{bot.user} is now running')
+    # Bind before any mention can call FastSnakeStats tools from the LLM worker.
+    bind_async_loop(asyncio.get_running_loop())
     # on_ready fires again after reconnects; syncing every time hits rate limits
     if _commands_synced:
         return
     _commands_synced = True
-    bind_async_loop(asyncio.get_running_loop())
 
     # Sync slash/context commands.
     # Global sync publishes the public Commands list (like esmBot's profile).
