@@ -292,6 +292,7 @@ def test_llm_status_text_includes_specs_weights_and_startup_error(tmp_path, monk
     assert "Qwen3-8B" in text
     assert "Q4_K_M" in text
     assert "llama-server: stopped" in text
+    assert "Queue:" in text
     assert "Qwen3-8B-Q4_K_M.gguf" in text
     assert "Startup error:" in text
     assert "Nothing was downloaded" in text
