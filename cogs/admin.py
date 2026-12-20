@@ -342,7 +342,7 @@ class Admin(commands.Cog):
 
     @app_commands.command(
         name="update",
-        description="Pull latest code, sync Ollama model, and restart the bot",
+        description="Pull latest code and restart the bot",
     )
     async def update_command(self, interaction: discord.Interaction):
         if not self._is_owner(interaction.user.id):

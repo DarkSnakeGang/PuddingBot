@@ -405,6 +405,38 @@ def test_prompt_asks_the_model_to_call_tools():
     assert "<think>" in text
 
 
+def test_system_prompt_stays_compact_and_keeps_key_facts():
+    text = clear_context()[0]["content"]
+    assert 4000 <= len(text) <= 5500
+    for needle in (
+        "web_search",
+        "fetch_page",
+        "FastSnakeStats",
+        "PuddingMod",
+        "RemixMod",
+        "<think>",
+        "PuddingBot",
+        "/llm-status",
+        "/random-images",
+        "https://stats.googlesnakemods.com/",
+        "Schnippi",
+        "TheEpicCarrot7",
+        "235,355,155",
+        "TF2Llama",
+    ):
+        assert needle in text
+
+
+def test_max_output_tokens_default_and_env(monkeypatch):
+    monkeypatch.delenv("LLM_MAX_TOKENS", raising=False)
+    assert llm_host.DEFAULT_MAX_TOKENS == 320
+    assert llm_host.max_output_tokens() == 320
+    monkeypatch.setenv("LLM_MAX_TOKENS", "128")
+    assert llm_host.max_output_tokens() == 128
+    monkeypatch.setenv("LLM_MAX_TOKENS", "nope")
+    assert llm_host.max_output_tokens() == 320
+
+
 def test_fetch_page_blocks_private_targets_and_strips_markup(monkeypatch):
     for url in (
         "http://127.0.0.1/",
