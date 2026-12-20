@@ -343,7 +343,7 @@ def test_chat_payload_disables_thinking_and_offers_tools():
     assert payload["model"] == "qwen3"
     assert payload["messages"][0]["content"].endswith("/no_think")
     names = [tool["function"]["name"] for tool in payload["tools"]]
-    assert names == ["web_search", "fetch_page", "fss_player", "fss_record", "fss_stats"]
+    assert names == ["web_search", "fetch_page", "fss_record", "fss_player", "fss_stats"]
 
 
 def test_http_400_retries_without_template_kwargs(monkeypatch):
@@ -410,7 +410,7 @@ def test_prompt_asks_the_model_to_call_tools():
 
 def test_system_prompt_stays_compact_and_keeps_key_facts():
     text = clear_context()[0]["content"]
-    assert 4000 <= len(text) <= 5580
+    assert 4000 <= len(text) <= 5650
     for needle in (
         "web_search",
         "fetch_page",
@@ -440,6 +440,12 @@ def test_system_prompt_stays_compact_and_keeps_key_facts():
         "/record",
         "/player",
         "never invent",
+        "classic 25 wr",
+        "MUST call fss_record",
+        "1 Apple, Normal, Standard",
+        "Classic 25 Apples (1 Apple, Normal speed, Standard size)",
+        "fss_record(mode,run,apples?,speed?,size?,date?)",
+        "MUST call fss_record not fss_player",
     ):
         assert needle in text
     assert "SpaceDoge" not in text
@@ -1391,7 +1397,7 @@ def test_llm_bench_formats_cold_and_warm_pass(monkeypatch):
     assert calls[1]["messages"][1]["content"] == TURN2_QUESTION
     assert calls[0]["tools"] is not None
     names = [tool["function"]["name"] for tool in calls[0]["tools"]]
-    assert names == ["web_search", "fetch_page", "fss_player", "fss_record", "fss_stats"]
+    assert names == ["web_search", "fetch_page", "fss_record", "fss_player", "fss_stats"]
     assert "Qwen3-4B" in text
     assert "Q4_K_M" in text
     assert "Turn 1: 18.42s wall" in text
@@ -1540,7 +1546,7 @@ def _tool_by_name(name):
 def test_fss_tool_schemas_are_compact_and_valid():
     expected = {
         "fss_player": ["player"],
-        "fss_record": ["mode", "apples", "speed", "size", "run"],
+        "fss_record": ["mode", "run"],
         "fss_stats": [],
     }
     for name, required in expected.items():
@@ -1549,7 +1555,7 @@ def test_fss_tool_schemas_are_compact_and_valid():
         function = tool["function"]
         assert function["name"] == name
         assert function["description"]
-        assert len(function["description"]) <= 80
+        assert len(function["description"]) <= 180
         params = function["parameters"]
         assert params["type"] == "object"
         assert params.get("required", []) == required
@@ -1558,7 +1564,13 @@ def test_fss_tool_schemas_are_compact_and_valid():
             assert prop["type"] in ("string", "integer")
             assert prop.get("description")
     schema_blob = json.dumps([_tool_by_name(name) for name in expected])
-    assert len(schema_blob) < 1800
+    assert len(schema_blob) < 2200
+    record = _tool_by_name("fss_record")["function"]
+    assert "who-has-WR" in record["description"]
+    assert "1 Apple" in record["description"]
+    assert "Normal" in record["description"]
+    assert "Standard" in record["description"]
+    assert "1a in apples" in record["description"]
 
 
 def test_fss_tool_dispatch_calls_each_lookup(monkeypatch):
@@ -1680,8 +1692,77 @@ def test_fss_record_formats_mocked_wr_and_aliases(monkeypatch):
     text = gpt.fss_record("wall", "1a", "normal", "small", "25")
     assert "Holder: PuddingFan" in text
     assert "28s 485ms" in text
-    assert "Wall" in text
+    assert "Wall | 25 Apples | 1 Apple, Normal speed, Small size" in text
+    assert "defaulted:" not in text
     assert "https://www.speedrun.com/snake_game/run/abc" in text
+
+
+def test_fss_record_defaults_omitted_settings(monkeypatch):
+    from chat import fss_tools
+    from cogs.fastsnakestats import FastSnakeStats
+    from github_cache_fetcher import github_cache_fetcher
+
+    fss_tools.bind_async_loop(None)
+    seen = {}
+
+    async def date_ok(date):
+        return True
+
+    async def record_data(self, apple_amount, speed, size, gamemode, date=None, run_mode="25 Apples"):
+        seen["settings"] = (apple_amount, speed, size, gamemode, run_mode)
+        run = _sample_run("PuddingFan", time="PT26.595S")
+        return {
+            "run": run,
+            "runs": [run],
+            "settings": f"{apple_amount}|{speed}|{size}|{gamemode}|{run_mode}",
+            "total_runs": 1,
+            "date": "2024-06-01",
+        }
+
+    monkeypatch.setattr(github_cache_fetcher, "is_date_available", date_ok)
+    monkeypatch.setattr(FastSnakeStats, "get_record_data", record_data)
+
+    text = gpt.fss_record(mode="Classic", run="25")
+    assert seen["settings"] == ("1 Apple", "Normal", "Standard", "Classic", "25 Apples")
+    assert "Classic | 25 Apples | 1 Apple, Normal speed, Standard size (defaulted: apples, speed, size)" in text
+    assert "Holder: PuddingFan" in text
+    assert "Reply with the holder and these exact settings, including any defaults." in text
+
+    blank = gpt._run_tool("fss_record", {"mode": "Classic", "run": "25", "apples": "", "speed": "", "size": ""})
+    assert seen["settings"] == ("1 Apple", "Normal", "Standard", "Classic", "25 Apples")
+    assert "defaulted: apples, speed, size" in blank
+
+    hs = gpt.fss_record(mode="Classic", run="HS")
+    assert seen["settings"] == ("Tally", "Normal", "Standard", "Classic", "High Score")
+    assert "Tally, Normal speed, Standard size (defaulted: apples, speed, size)" in hs
+
+    misplaced = gpt.fss_record(mode="Classic", run="25", speed="Normal", size="Standard", date="1a")
+    assert seen["settings"] == ("1 Apple", "Normal", "Standard", "Classic", "25 Apples")
+    assert "Holder: PuddingFan" in misplaced
+    assert "date must be YYYY-MM-DD" not in misplaced
+
+
+def test_tool_calls_parse_qwen_content_blocks():
+    message = {
+        "role": "assistant",
+        "content": '<tool_call>\n{"name": "fss_record", "arguments": {"mode": "Classic", "run": "25"}}\n</tool_call>',
+    }
+    calls = gpt._tool_calls(message)
+    assert calls == [
+        {
+            "id": "content_call_0",
+            "name": "fss_record",
+            "arguments": {"mode": "Classic", "run": "25"},
+        }
+    ]
+
+
+def test_fss_loop_is_bound_before_mentions():
+    main = (ROOT / "main.py").read_text(encoding="utf-8")
+    ready = main.split("async def on_ready", 1)[1]
+    assert "bind_async_loop(asyncio.get_running_loop())" in ready.split("if _commands_synced", 1)[0]
+    send = main.split("async def send_message", 1)[1]
+    assert "bind_async_loop(loop)" in send.split("parse_how_many_records_player", 1)[0]
 
 
 def test_fss_stats_rankings_and_leaderboard(monkeypatch):

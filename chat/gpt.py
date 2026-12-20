@@ -214,15 +214,21 @@ TOOLS = [
     {
         "type": "function",
         "function": {
-            "name": "fss_player",
-            "description": "Player WR count, profile, and holds.",
+            "name": "fss_record",
+            "description": (
+                "Who holds a Google Snake WR and the time. Use for any who-has-WR question. "
+                "Put 1a in apples, never in date. Defaults: apples='1 Apple', speed='Normal', size='Standard'."
+            ),
             "parameters": {
                 "type": "object",
-                "required": ["player"],
+                "required": ["mode", "run"],
                 "properties": {
-                    "player": {"type": "string", "description": "Name"},
-                    "date": {"type": "string", "description": "YYYY-MM-DD"},
-                    "ce_display": {"type": "string", "description": "Off|Mix|Only"},
+                    "mode": {"type": "string", "description": "Mode, e.g. Classic"},
+                    "run": {"type": "string", "description": "25/50/100/All/HS"},
+                    "apples": {"type": "string", "description": "Optional count or 1a. Default 1 Apple"},
+                    "speed": {"type": "string", "description": "Optional. Default Normal"},
+                    "size": {"type": "string", "description": "Optional. Default Standard"},
+                    "date": {"type": "string", "description": "Optional YYYY-MM-DD only"},
                 },
             },
         },
@@ -230,18 +236,15 @@ TOOLS = [
     {
         "type": "function",
         "function": {
-            "name": "fss_record",
-            "description": "World record for one category.",
+            "name": "fss_player",
+            "description": "Named player WR count and profile. Not for who holds a category WR.",
             "parameters": {
                 "type": "object",
-                "required": ["mode", "apples", "speed", "size", "run"],
+                "required": ["player"],
                 "properties": {
-                    "mode": {"type": "string", "description": "Mode"},
-                    "apples": {"type": "string", "description": "Count or Tally"},
-                    "speed": {"type": "string", "description": "Slow|Normal|Fast"},
-                    "size": {"type": "string", "description": "Small|Standard|Large"},
-                    "run": {"type": "string", "description": "25/50/100/All/HS"},
+                    "player": {"type": "string", "description": "Name"},
                     "date": {"type": "string", "description": "YYYY-MM-DD"},
+                    "ce_display": {"type": "string", "description": "Off|Mix|Only"},
                 },
             },
         },
@@ -559,6 +562,41 @@ def _parse_tool_args(raw: Any) -> Dict[str, Any]:
     return {}
 
 
+_TOOL_CALL_BLOCK_RE = re.compile(r"<tool_call>\s*(.*?)\s*</tool_call>", re.IGNORECASE | re.DOTALL)
+
+
+def _tool_call_from_block(raw: str, index: int) -> Optional[Dict[str, Any]]:
+    text = (raw or "").strip()
+    if not text:
+        return None
+    name = ""
+    raw_args: Any = {}
+    if text.startswith("{"):
+        try:
+            parsed = json.loads(text)
+        except json.JSONDecodeError:
+            parsed = None
+        if isinstance(parsed, dict):
+            function = parsed.get("function") if isinstance(parsed.get("function"), dict) else parsed
+            name = str(function.get("name") or parsed.get("name") or "")
+            raw_args = function.get("arguments")
+            if raw_args is None:
+                raw_args = parsed.get("arguments") or {
+                    key: value for key, value in function.items() if key not in ("name", "arguments")
+                }
+    else:
+        lines = [line.strip() for line in text.splitlines() if line.strip()]
+        name = lines[0]
+        raw_args = lines[1] if len(lines) > 1 else {}
+    if not name:
+        return None
+    return {
+        "id": f"content_call_{index}",
+        "name": name,
+        "arguments": _parse_tool_args(raw_args),
+    }
+
+
 def _tool_calls(message: Dict[str, Any]) -> List[Dict[str, Any]]:
     calls = []
     for index, call in enumerate(message.get("tool_calls") or []):
@@ -576,6 +614,13 @@ def _tool_calls(message: Dict[str, Any]) -> List[Dict[str, Any]]:
                 "arguments": _parse_tool_args(raw_args),
             }
         )
+    if calls:
+        return calls
+    content = message.get("content") if isinstance(message.get("content"), str) else ""
+    for index, block in enumerate(_TOOL_CALL_BLOCK_RE.findall(content)):
+        parsed = _tool_call_from_block(block, index)
+        if parsed:
+            calls.append(parsed)
     return calls
 
 
@@ -594,10 +639,10 @@ def _run_tool(name: str, args: Dict[str, Any]) -> str:
         if name == "fss_record":
             return fss_record(
                 args.get("mode") or args.get("game_mode"),
-                args.get("apples") or args.get("apple_amount") or args.get("apple"),
-                args.get("speed"),
-                args.get("size"),
-                args.get("run") or args.get("run_mode"),
+                apples=args.get("apples") or args.get("apple_amount") or args.get("apple"),
+                speed=args.get("speed"),
+                size=args.get("size"),
+                run=args.get("run") or args.get("run_mode"),
                 date=args.get("date"),
             )
         if name == "fss_stats":

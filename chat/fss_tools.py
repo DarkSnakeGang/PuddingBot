@@ -130,6 +130,102 @@ def match_mode(value: Any) -> Optional[str]:
     return _match_choice(value, dm.get_ordered_gamemodes(), _MODE_ALIASES)
 
 
+def _blank(value: Any) -> bool:
+    return value is None or str(value).strip() == ""
+
+
+def _default_record_settings(
+    mode_n: str,
+    apples: Any,
+    speed: Any,
+    size: Any,
+    run_n: str,
+) -> Tuple[Optional[str], Optional[str], Optional[str], List[str], List[str]]:
+    """Fill omitted WR settings. Returns apples, speed, size, defaulted, unknown."""
+    defaulted: List[str] = []
+    unknown: List[str] = []
+
+    if _blank(apples):
+        apples_n = "1 Apple"
+        defaulted.append("apples")
+    else:
+        apples_n = match_apples(apples)
+        if not apples_n:
+            unknown.append("apples")
+
+    if _blank(speed):
+        speed_n = "Normal"
+        defaulted.append("speed")
+    else:
+        speed_n = match_speed(speed)
+        if not speed_n:
+            unknown.append("speed")
+
+    if _blank(size):
+        size_n = "Standard"
+        defaulted.append("size")
+    else:
+        size_n = match_size(size)
+        if not size_n:
+            unknown.append("size")
+
+    # Tally-only High Score boards (Classic, Cheese, …) cannot use the 1 Apple default.
+    if (
+        run_n == "High Score"
+        and "apples" in defaulted
+        and mode_n
+        and apples_n
+        and not dm.allows_high_score(apples_n, mode_n)
+        and dm.allows_high_score("Tally", mode_n)
+    ):
+        apples_n = "Tally"
+
+    return apples_n, speed_n, size_n, defaulted, unknown
+
+
+def repair_record_args(
+    mode: Any,
+    apples: Any,
+    speed: Any,
+    size: Any,
+    run: Any,
+    date: Any,
+) -> Tuple[Any, Any, Any, Any, Any, Any]:
+    """Fix Qwen argument mix-ups such as putting '1a' in date instead of apples."""
+    if not _blank(date) and not _DATE_RE.match(str(date).strip()):
+        token = str(date).strip()
+        if _blank(apples) and match_apples(token):
+            apples = token
+        elif _blank(speed) and match_speed(token):
+            speed = token
+        elif _blank(size) and match_size(token):
+            size = token
+        elif _blank(run) and match_run(token):
+            run = token
+        date = None
+    if not _blank(apples) and _blank(run) and match_run(apples) and not match_apples(apples):
+        run = apples
+        apples = None
+    if not _blank(run) and _blank(apples) and match_apples(run) and not match_run(run):
+        apples = run
+        run = None
+    return mode, apples, speed, size, run, date
+
+
+def _record_settings_label(
+    mode_n: str,
+    run_n: str,
+    apples_n: str,
+    speed_n: str,
+    size_n: str,
+    defaulted: List[str],
+) -> str:
+    label = f"{mode_n} | {run_n} | {apples_n}, {speed_n} speed, {size_n} size"
+    if defaulted:
+        label += f" (defaulted: {', '.join(defaulted)})"
+    return label
+
+
 def _clean_date(value: Any) -> Tuple[Optional[str], Optional[str]]:
     if value is None:
         return None, None
@@ -273,28 +369,28 @@ async def _record_async(
     run: Any,
     date: Optional[str],
 ) -> str:
+    mode, apples, speed, size, run, date = repair_record_args(
+        mode, apples, speed, size, run, date
+    )
     mode_n = match_mode(mode)
-    apples_n = match_apples(apples)
-    speed_n = match_speed(speed)
-    size_n = match_size(size)
     run_n = match_run(run)
     unknown = [
         label
-        for label, value in (
-            ("mode", mode_n),
-            ("apples", apples_n),
-            ("speed", speed_n),
-            ("size", size_n),
-            ("run", run_n),
-        )
+        for label, value in (("mode", mode_n), ("run", run_n))
         if not value
     ]
+    apples_n, speed_n, size_n, defaulted, setting_unknown = _default_record_settings(
+        mode_n or "", apples, speed, size, run_n or ""
+    )
+    unknown.extend(setting_unknown)
     if unknown:
         return "fss_record error: unknown " + ", ".join(unknown)
     if not dm.validate_settings(apples_n, speed_n, size_n, mode_n):
         return "fss_record error: invalid settings"
     if run_n not in dm.RUN_MODES:
         return "fss_record error: unknown run"
+    if not dm.is_valid_category(apples_n, speed_n, size_n, mode_n, run_n):
+        return "fss_record error: invalid settings"
 
     snapshot, date_error = _clean_date(date)
     if date_error:
@@ -316,11 +412,14 @@ async def _record_async(
         if holder not in unique_holders:
             unique_holders.append(holder)
     lines = [
-        f"FastSnakeStats WR: {dm.format_category_key(data.get('settings') or settings, with_icons=False)}",
-        f"Date: {data.get('date') or snapshot or 'current'}",
+        "FastSnakeStats WR: "
+        + _record_settings_label(mode_n, run_n, apples_n, speed_n, size_n, defaulted),
+        f"Category: {dm.format_category_key(data.get('settings') or settings, with_icons=False)}",
+        f"Snapshot: {data.get('date') or snapshot or 'current'}",
         f"Holder: {dm.get_player_name(best)}",
         f"Result: {_format_score(cog, best, data.get('settings') or settings)}",
         f"Run date: {dm.get_run_date(best)}",
+        "Reply with the holder and these exact settings, including any defaults.",
     ]
     if len(unique_holders) > 1:
         lines.append("Tied: " + ", ".join(unique_holders[:5]))
@@ -464,10 +563,10 @@ def fss_player(player: str, date: Optional[str] = None, ce_display: Optional[str
 
 def fss_record(
     mode: Any,
-    apples: Any,
-    speed: Any,
-    size: Any,
-    run: Any,
+    apples: Any = None,
+    speed: Any = None,
+    size: Any = None,
+    run: Any = None,
     date: Optional[str] = None,
 ) -> str:
     try:
