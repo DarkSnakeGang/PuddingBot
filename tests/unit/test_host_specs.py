@@ -306,7 +306,7 @@ def test_llm_status_text_includes_specs_weights_and_startup_error(tmp_path, monk
     model = tmp_path / "gguf"
     app.mkdir()
     model.mkdir()
-    (model / "Qwen3-8B-Q4_K_M.gguf").write_bytes(b"x" * 2048)
+    (model / "Qwen3-4B-Q4_K_M.gguf").write_bytes(b"x" * 2048)
     _write(proc / "cpuinfo", _cpuinfo(2))
     _write(proc / "meminfo", _meminfo(2 * 1024 * 1024, 1 * 1024 * 1024))
     _write(proc / "self" / "cgroup", "0::/box\n")
@@ -328,14 +328,14 @@ def test_llm_status_text_includes_specs_weights_and_startup_error(tmp_path, monk
     text = format_llm_status(
         specs,
         health=(False, "not running"),
-        weights=[("Qwen3-8B-Q4_K_M.gguf", 2048)],
+        weights=[("Qwen3-4B-Q4_K_M.gguf", 2048)],
     )
     assert "Intel(R) Test CPU" in text
     assert "SIMD:" in text
     assert "Host RAM:" in text
     assert "Cgroup: v2" in text
     assert "Disk `/app`" in text
-    assert "Qwen3-8B" in text
+    assert "Qwen3-4B" in text
     assert "Q4_K_M" in text
     assert "llama-server: stopped" in text
     assert "Queue:" in text
@@ -343,9 +343,9 @@ def test_llm_status_text_includes_specs_weights_and_startup_error(tmp_path, monk
     assert "Last reply:" not in format_llm_status(
         specs,
         health=(False, "not running"),
-        weights=[("Qwen3-8B-Q4_K_M.gguf", 2048)],
+        weights=[("Qwen3-4B-Q4_K_M.gguf", 2048)],
     )
-    assert "Qwen3-8B-Q4_K_M.gguf" in text
+    assert "Qwen3-4B-Q4_K_M.gguf" in text
     assert "Startup error:" in text
     assert "Nothing was downloaded" in text
     assert len(text) <= 1900
@@ -354,7 +354,7 @@ def test_llm_status_text_includes_specs_weights_and_startup_error(tmp_path, monk
 def test_model_selection_module_is_unchanged_by_status_helpers():
     source = Path(llm_host.__file__).read_text(encoding="utf-8")
     assert 'DEFAULT_QUANT = "Q4_K_M"' in source
-    assert "Qwen/Qwen3-8B-GGUF" in source
+    assert "Qwen/Qwen3-4B-GGUF" in source
     assert "def purge_old_llm" in source
     assert "def choose_quant" in source
     assert "def purge_previous_model_files" in source
