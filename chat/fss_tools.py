@@ -183,6 +183,35 @@ def _default_record_settings(
     return apples_n, speed_n, size_n, defaulted, unknown
 
 
+def repair_record_args(
+    mode: Any,
+    apples: Any,
+    speed: Any,
+    size: Any,
+    run: Any,
+    date: Any,
+) -> Tuple[Any, Any, Any, Any, Any, Any]:
+    """Fix Qwen argument mix-ups such as putting '1a' in date instead of apples."""
+    if not _blank(date) and not _DATE_RE.match(str(date).strip()):
+        token = str(date).strip()
+        if _blank(apples) and match_apples(token):
+            apples = token
+        elif _blank(speed) and match_speed(token):
+            speed = token
+        elif _blank(size) and match_size(token):
+            size = token
+        elif _blank(run) and match_run(token):
+            run = token
+        date = None
+    if not _blank(apples) and _blank(run) and match_run(apples) and not match_apples(apples):
+        run = apples
+        apples = None
+    if not _blank(run) and _blank(apples) and match_apples(run) and not match_run(run):
+        apples = run
+        run = None
+    return mode, apples, speed, size, run, date
+
+
 def _record_settings_label(
     mode_n: str,
     run_n: str,
@@ -340,6 +369,9 @@ async def _record_async(
     run: Any,
     date: Optional[str],
 ) -> str:
+    mode, apples, speed, size, run, date = repair_record_args(
+        mode, apples, speed, size, run, date
+    )
     mode_n = match_mode(mode)
     run_n = match_run(run)
     unknown = [
@@ -383,7 +415,7 @@ async def _record_async(
         "FastSnakeStats WR: "
         + _record_settings_label(mode_n, run_n, apples_n, speed_n, size_n, defaulted),
         f"Category: {dm.format_category_key(data.get('settings') or settings, with_icons=False)}",
-        f"Date: {data.get('date') or snapshot or 'current'}",
+        f"Snapshot: {data.get('date') or snapshot or 'current'}",
         f"Holder: {dm.get_player_name(best)}",
         f"Result: {_format_score(cog, best, data.get('settings') or settings)}",
         f"Run date: {dm.get_run_date(best)}",

@@ -343,7 +343,7 @@ def test_chat_payload_disables_thinking_and_offers_tools():
     assert payload["model"] == "qwen3"
     assert payload["messages"][0]["content"].endswith("/no_think")
     names = [tool["function"]["name"] for tool in payload["tools"]]
-    assert names == ["web_search", "fetch_page", "fss_player", "fss_record", "fss_stats"]
+    assert names == ["web_search", "fetch_page", "fss_record", "fss_player", "fss_stats"]
 
 
 def test_http_400_retries_without_template_kwargs(monkeypatch):
@@ -445,6 +445,7 @@ def test_system_prompt_stays_compact_and_keeps_key_facts():
         "1 Apple, Normal, Standard",
         "Classic 25 Apples (1 Apple, Normal speed, Standard size)",
         "fss_record(mode,run,apples?,speed?,size?,date?)",
+        "MUST call fss_record not fss_player",
     ):
         assert needle in text
     assert "SpaceDoge" not in text
@@ -1396,7 +1397,7 @@ def test_llm_bench_formats_cold_and_warm_pass(monkeypatch):
     assert calls[1]["messages"][1]["content"] == TURN2_QUESTION
     assert calls[0]["tools"] is not None
     names = [tool["function"]["name"] for tool in calls[0]["tools"]]
-    assert names == ["web_search", "fetch_page", "fss_player", "fss_record", "fss_stats"]
+    assert names == ["web_search", "fetch_page", "fss_record", "fss_player", "fss_stats"]
     assert "Qwen3-4B" in text
     assert "Q4_K_M" in text
     assert "Turn 1: 18.42s wall" in text
@@ -1565,10 +1566,11 @@ def test_fss_tool_schemas_are_compact_and_valid():
     schema_blob = json.dumps([_tool_by_name(name) for name in expected])
     assert len(schema_blob) < 2200
     record = _tool_by_name("fss_record")["function"]
-    assert "Defaults when omitted" in record["description"]
+    assert "who-has-WR" in record["description"]
     assert "1 Apple" in record["description"]
     assert "Normal" in record["description"]
     assert "Standard" in record["description"]
+    assert "1a in apples" in record["description"]
 
 
 def test_fss_tool_dispatch_calls_each_lookup(monkeypatch):
@@ -1733,6 +1735,26 @@ def test_fss_record_defaults_omitted_settings(monkeypatch):
     hs = gpt.fss_record(mode="Classic", run="HS")
     assert seen["settings"] == ("Tally", "Normal", "Standard", "Classic", "High Score")
     assert "Tally, Normal speed, Standard size (defaulted: apples, speed, size)" in hs
+
+    misplaced = gpt.fss_record(mode="Classic", run="25", speed="Normal", size="Standard", date="1a")
+    assert seen["settings"] == ("1 Apple", "Normal", "Standard", "Classic", "25 Apples")
+    assert "Holder: PuddingFan" in misplaced
+    assert "date must be YYYY-MM-DD" not in misplaced
+
+
+def test_tool_calls_parse_qwen_content_blocks():
+    message = {
+        "role": "assistant",
+        "content": '<tool_call>\n{"name": "fss_record", "arguments": {"mode": "Classic", "run": "25"}}\n</tool_call>',
+    }
+    calls = gpt._tool_calls(message)
+    assert calls == [
+        {
+            "id": "content_call_0",
+            "name": "fss_record",
+            "arguments": {"mode": "Classic", "run": "25"},
+        }
+    ]
 
 
 def test_fss_loop_is_bound_before_mentions():
