@@ -114,6 +114,9 @@ def format_llm_status(
         f"- Queue: {queue_text}",
         f"- llama-server: {'running' if running else 'stopped'}, {health_text}",
     ]
+    last_reply = llm_host.format_last_reply()
+    if last_reply:
+        lines.append(f"- {last_reply}")
     if files:
         lines.append("- Weights on disk:")
         for name, size in files[:12]:

@@ -1,4 +1,4 @@
-"""Cgroup-aware host spec detection and admin-only /llm-status."""
+"""Cgroup-aware host spec detection and admin-only /llm-status and /llm-bench."""
 
 import asyncio
 from pathlib import Path
@@ -242,6 +242,51 @@ def test_llm_status_command_is_admin_only_and_ephemeral(monkeypatch):
     assert "State: unavailable" in allowed.followup.content
 
 
+def test_llm_bench_command_is_admin_only_and_ephemeral(monkeypatch):
+    command = admin_mod.Admin.llm_bench_command
+    assert command.name == "llm-bench"
+    assert command.default_permissions is not None
+    assert command.default_permissions.administrator is True
+
+    cog = admin_mod.Admin(bot=None)
+    monkeypatch.setattr(cog, "_is_owner", lambda user_id: False)
+
+    denied_user = _member(user_id=9, admin=False)
+    monkeypatch.setattr(admin_mod.discord, "Member", type(denied_user))
+    denied = _interaction(user=denied_user)
+    asyncio.run(command.callback(cog, denied))
+    assert denied.response.kwargs == {"ephemeral": True}
+    assert "Administrator" in denied.response.content
+    assert denied.followup.content is None
+    assert denied.response.deferred is False
+
+    allowed_user = _member(user_id=3, admin=True)
+    monkeypatch.setattr(admin_mod.discord, "Member", type(allowed_user))
+    allowed = _interaction(user=allowed_user)
+    monkeypatch.setattr(
+        "chat.llm_bench.run_llm_bench",
+        lambda: "**LLM bench**\n- Verdict: PASS (<60s)",
+    )
+    asyncio.run(command.callback(cog, allowed))
+    assert allowed.response.deferred is True
+    assert allowed.response.kwargs == {"ephemeral": True}
+    assert allowed.followup.kwargs == {"ephemeral": True}
+    assert "PASS (<60s)" in allowed.followup.content
+
+
+def test_llm_bench_owner_is_allowed_without_admin(monkeypatch):
+    cog = admin_mod.Admin(bot=None)
+    monkeypatch.setenv("BOT_OWNER_ID", "42")
+    owner = _member(user_id=42, admin=False)
+    monkeypatch.setattr(admin_mod.discord, "Member", type(owner))
+    interaction = _interaction(user=owner)
+    monkeypatch.setattr("chat.llm_bench.run_llm_bench", lambda: "owner-bench-ok")
+    asyncio.run(admin_mod.Admin.llm_bench_command.callback(cog, interaction))
+    assert interaction.response.deferred is True
+    assert interaction.followup.content == "owner-bench-ok"
+    assert interaction.followup.kwargs == {"ephemeral": True}
+
+
 def test_llm_status_owner_is_allowed_without_admin(monkeypatch):
     cog = admin_mod.Admin(bot=None)
     monkeypatch.setenv("BOT_OWNER_ID", "42")
@@ -279,6 +324,7 @@ def test_llm_status_text_includes_specs_weights_and_startup_error(tmp_path, monk
         "unavailable",
         "Q4_K_M needs 7.18 GiB of RAM and this host has 1.00 GiB. Nothing was downloaded.",
     )
+    llm_host.clear_last_timing()
     text = format_llm_status(
         specs,
         health=(False, "not running"),
@@ -293,6 +339,12 @@ def test_llm_status_text_includes_specs_weights_and_startup_error(tmp_path, monk
     assert "Q4_K_M" in text
     assert "llama-server: stopped" in text
     assert "Queue:" in text
+    llm_host.clear_last_timing()
+    assert "Last reply:" not in format_llm_status(
+        specs,
+        health=(False, "not running"),
+        weights=[("Qwen3-8B-Q4_K_M.gguf", 2048)],
+    )
     assert "Qwen3-8B-Q4_K_M.gguf" in text
     assert "Startup error:" in text
     assert "Nothing was downloaded" in text

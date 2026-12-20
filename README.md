@@ -94,7 +94,8 @@ Chat runs on llama.cpp (`llama-server`, CPU only). The default model is the offi
 - `pattern <90-cell grid>` - Solve a wall pattern (pudding clipboard paste works as-is)
 - `/wallall` - Same Wall All solver via slash command
 - `/random-images` - Turn surprise meme images on or off for yourself (default on). Leave the choice empty to check. The reply is only visible to you. Opt-outs are stored in `random_image_state.json` (not committed; kept across self-updates and restarts). This does not change `gif <emotion>` or any other command.
-- `/llm-status` - Admin only. Shows cgroup-aware CPU, RAM, and disk specs, the current local model state, and the chat queue. The reply is only visible to you.
+- `/llm-status` - Admin only. Shows cgroup-aware CPU, RAM, and disk specs, the current local model state, the chat queue, and the last reply's wall time and token rates when a completion has finished. The reply is only visible to you.
+- `/llm-bench` - Admin only. Runs a two-turn live speed check against llama-server with the real system prompt and tools, then reports Turn 1, warm-cache Turn 2, and whether Turn 1 finished in under 60 seconds. The reply is only visible to you.
 
 ## File Structure
 

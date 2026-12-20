@@ -341,6 +341,39 @@ class Admin(commands.Cog):
         await interaction.followup.send(text, ephemeral=True)
 
     @app_commands.command(
+        name="llm-bench",
+        description="Benchmark local LLM reply speed (admin only)",
+    )
+    @app_commands.default_permissions(administrator=True)
+    async def llm_bench_command(self, interaction: discord.Interaction):
+        if not interaction.guild:
+            await interaction.response.send_message(
+                "Run this in the server.",
+                ephemeral=True,
+            )
+            return
+
+        is_admin = (
+            isinstance(interaction.user, discord.Member)
+            and interaction.user.guild_permissions.administrator
+        )
+        if not (self._is_owner(interaction.user.id) or is_admin):
+            await interaction.response.send_message(
+                "You need the **Administrator** permission to run this command.",
+                ephemeral=True,
+            )
+            return
+
+        await interaction.response.defer(ephemeral=True)
+        from chat.llm_bench import run_llm_bench
+
+        try:
+            text = await asyncio.to_thread(run_llm_bench)
+        except Exception as error:
+            text = f"Could not run LLM bench: {error}"
+        await interaction.followup.send(text, ephemeral=True)
+
+    @app_commands.command(
         name="update",
         description="Pull latest code and restart the bot",
     )

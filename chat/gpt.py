@@ -156,6 +156,32 @@ def reset_chat_queue() -> None:
     _chat_queue.reset()
 
 
+def run_with_chat_queue(work: Callable[[], Any], status_notify=None) -> Any:
+    """Hold the single llama-server slot, wait in FIFO order, then run work.
+
+    Returns a user-facing status or queue-full string when work cannot start.
+    Exceptions from work propagate after the slot is released.
+    """
+    waiting = llm_host.user_status_message()
+    if waiting:
+        return waiting
+    ticket: Optional[_ChatTicket] = None
+    try:
+        ticket, position = _chat_queue.try_enter()
+        if ticket is None:
+            return QUEUE_FULL_MESSAGE
+        if position:
+            _notify(status_notify, _queue_position_message(position))
+            ticket.ready.wait()
+        waiting = llm_host.user_status_message()
+        if waiting:
+            return waiting
+        return work()
+    finally:
+        if ticket is not None:
+            _chat_queue.leave(ticket)
+
+
 TOOLS = [
     {
         "type": "function",
