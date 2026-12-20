@@ -468,7 +468,7 @@ def test_prompt_asks_the_model_to_call_tools():
 
 def test_system_prompt_stays_compact_and_keeps_key_facts():
     text = clear_context()[0]["content"]
-    assert 2500 <= len(text) <= 3600
+    assert 2500 <= len(text) <= 3800
     for needle in (
         "web_search",
         "fetch_page",
@@ -507,6 +507,10 @@ def test_system_prompt_stays_compact_and_keeps_key_facts():
         "Classic 25 Apples (1 Apple, Normal speed, Standard size)",
         "fss_record(mode,run,apples?,speed?,size?,date?)",
         "MUST call fss_record not fss_player",
+        "MUST call fss_stats",
+        "CLTincknell (not a leaderboard player)",
+        "developer, not a top player",
+        "coil namesakes, not a ranking",
         "always call fss_player or fss_career before saying you don't know them",
         "never claim someone isn't in the WR database without checking",
         "FSS Mix, No CE, and CE are leaderboard filters",
@@ -1921,7 +1925,26 @@ def test_fss_stats_rankings_and_leaderboard(monkeypatch):
             ],
         }
 
+    async def current_records():
+        return {
+            "1 Apple|Normal|Standard|Classic|25 Apples": [
+                {
+                    "players": {"data": [{"names": {"international": "PuddingFan"}}]},
+                    "times": {"primary": "PT26.595S"},
+                    "date": "2024-04-01",
+                }
+            ],
+            "1 Apple|Normal|Small|Wall|25 Apples": [
+                {
+                    "players": {"data": [{"names": {"international": "Other"}}]},
+                    "times": {"primary": "PT28.485S"},
+                    "date": "2024-05-02",
+                }
+            ],
+        }
+
     monkeypatch.setattr(github_cache_fetcher, "is_date_available", date_ok)
+    monkeypatch.setattr(github_cache_fetcher, "fetch_current_world_records", current_records)
     monkeypatch.setattr(FastSnakeStats, "get_stats_data", stats_data)
     monkeypatch.setattr(FastSnakeStats, "get_leaderboards_data", board_data)
 
@@ -1931,6 +1954,10 @@ def test_fss_stats_rankings_and_leaderboard(monkeypatch):
     assert "Third" not in rankings
     assert "... 1 more players" in rankings
     assert "filter: base game only (no CE)" in rankings
+    assert "Notable current holds:" in rankings
+    assert "PuddingFan:" in rankings
+    assert "Classic" in rankings
+    assert "Other:" in rankings
 
     board = gpt.fss_stats(kind="leaderboard", apples="1", speed="Normal", size="Small")
     assert "Classic 25 Apples: PuddingFan 20s 000ms" in board
@@ -2444,8 +2471,16 @@ def test_fss_query_and_unverified_wr_detectors():
     assert gpt.looks_like_fss_query("classic 25 wr")
     assert gpt.looks_like_fss_query("compare Alice and Bob")
     assert gpt.looks_like_fss_query("unheld records")
+    assert gpt.looks_like_fss_query("summerize top 5 players with note worthy runs")
+    assert gpt.looks_like_fss_query("summarize top 5 players with noteworthy runs")
+    assert gpt.looks_like_fss_query("who are the best players?")
+    assert gpt.looks_like_fss_query("leaderboard leaders")
+    assert gpt.looks_like_top_player_query("summerize top 5 players with note worthy runs")
+    assert gpt.top_n_from_query("summerize top 5 players with note worthy runs") == 5
     assert not gpt.looks_like_fss_query("what is wall mode?")
     assert not gpt.looks_like_fss_query("who are you?")
+    assert not gpt.looks_like_top_player_query("what is wall mode?")
+    assert not gpt.looks_like_top_player_query("top 5 mods")
     hallucinated = (
         "Wall 25 WR: moterstorm — 27s 963ms, set on 2024-04-01. "
         "https://www.speedrun.com/snake_game/runs/279v252z"
@@ -2704,3 +2739,106 @@ def test_player_name_guardrail_does_not_false_trigger_on_normal_chat(monkeypatch
     monkeypatch.setattr(llm_host, "chat_completion", complete)
     reply = gpt.chat_with_gpt([{"role": "user", "content": "what is wall mode?"}])
     assert reply == "Wall mode adds walls."
+
+
+def test_top_player_query_retries_and_uses_fss_stats(monkeypatch):
+    llm_host.set_status("ready", "test")
+    gpt.reset_chat_queue()
+    stats_calls = []
+    lore_reply = (
+        "Based on the available data, here is a summary of the top 5 players with notable runs:\n"
+        "1. Yarmiplay\n2. Schnippi\n3. TheEpicCarrot7\n4. TF2Llama\n5. CLTincknell\n"
+        "Note: Specific run times or record details were not provided in the current context."
+    )
+    live_stats = (
+        "FastSnakeStats rankings (2024-06-01, filter: base game only (no CE))\n"
+        "Categories: 100\n"
+        "1. LiveAce — 40 WRs (40.0% overall, 20.0% relative)\n"
+        "2. BoardTwo — 30 WRs (30.0% overall, 15.0% relative)\n"
+        "Notable current holds:\n"
+        "LiveAce:\n"
+        "- Classic | 25 Apples | 1 Apple, Normal, Standard — 26s 595ms — 2024-04-01\n"
+        "Source: https://stats.googlesnakemods.com/"
+    )
+
+    def complete(messages, tools=None, timeout=None, tool_choice=None):
+        has_tool = any(message.get("role") == "tool" for message in messages)
+        if has_tool:
+            return {
+                "role": "assistant",
+                "content": "LiveAce leads with 40 WRs, including Classic 25 Apples in 26s 595ms.",
+            }
+        if tool_choice == "required" or "Call fss_stats now" in str(messages[-1].get("content") or ""):
+            return {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [
+                    {
+                        "id": "call_stats",
+                        "type": "function",
+                        "function": {
+                            "name": "fss_stats",
+                            "arguments": json.dumps({"kind": "rankings", "limit": 5}),
+                        },
+                    }
+                ],
+            }
+        return {"role": "assistant", "content": lore_reply}
+
+    def stats(**kwargs):
+        stats_calls.append(kwargs)
+        return live_stats
+
+    monkeypatch.setattr(llm_host, "chat_completion", complete)
+    monkeypatch.setattr(gpt, "fss_stats", stats)
+    reply = gpt.chat_with_gpt(
+        [{"role": "user", "content": "summerize top 5 players with note worthy runs"}]
+    )
+    assert stats_calls
+    assert stats_calls[0]["kind"] == "rankings"
+    assert int(stats_calls[0]["limit"]) == 5
+    assert "LiveAce" in reply
+    assert "CLTincknell" not in reply
+    assert "not provided in the current context" not in reply
+    assert gpt.needs_fss_tool_retry(
+        [{"role": "user", "content": "summerize top 5 players with note worthy runs"}],
+        lore_reply,
+    )
+
+
+def test_top_player_query_injects_fss_stats_after_failed_retry(monkeypatch):
+    llm_host.set_status("ready", "test")
+    gpt.reset_chat_queue()
+    stats_calls = []
+
+    def complete(messages, tools=None, timeout=None, tool_choice=None):
+        if any(message.get("role") == "tool" for message in messages):
+            return {
+                "role": "assistant",
+                "content": (
+                    "1. Yarmiplay 2. Schnippi 3. TheEpicCarrot7 4. TF2Llama 5. CLTincknell. "
+                    "Note: Specific run times or record details were not provided in the current context."
+                ),
+            }
+        return {
+            "role": "assistant",
+            "content": "CLTincknell is the creator of Google Snake itself.",
+        }
+
+    def stats(**kwargs):
+        stats_calls.append(kwargs)
+        return (
+            "FastSnakeStats rankings (2024-06-01, filter: base game only (no CE))\n"
+            "1. LiveAce — 40 WRs (40.0% overall, 20.0% relative)\n"
+            "Source: https://stats.googlesnakemods.com/"
+        )
+
+    monkeypatch.setattr(llm_host, "chat_completion", complete)
+    monkeypatch.setattr(gpt, "fss_stats", stats)
+    reply = gpt.chat_with_gpt(
+        [{"role": "user", "content": "summarize top 5 players with noteworthy runs"}]
+    )
+    assert stats_calls
+    assert "LiveAce" in reply
+    assert "CLTincknell" not in reply
+    assert "not provided in the current context" not in reply
