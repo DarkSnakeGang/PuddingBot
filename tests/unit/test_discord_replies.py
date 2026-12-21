@@ -152,7 +152,7 @@ def test_send_message_replies_to_mention_answers(monkeypatch):
     main = _import_main(monkeypatch)
     message = _Message()
 
-    def fake_get(user_input, user="Nobody", status_notify=None, on_llm_start=None, reply_context=None):
+    def fake_get(user_input, user="Nobody", status_notify=None, on_llm_start=None, reply_context=None, **kwargs):
         return "PuddingBot answer"
 
     monkeypatch.setattr(main, "get_response", fake_get)
@@ -167,7 +167,7 @@ def test_send_message_falls_back_when_original_is_gone(monkeypatch, error_factor
     main = _import_main(monkeypatch)
     message = _Message(reply_error=error_factory.__new__(error_factory))
 
-    def fake_get(user_input, user="Nobody", status_notify=None, on_llm_start=None, reply_context=None):
+    def fake_get(user_input, user="Nobody", status_notify=None, on_llm_start=None, reply_context=None, **kwargs):
         return "late answer"
 
     monkeypatch.setattr(main, "get_response", fake_get)

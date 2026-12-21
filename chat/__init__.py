@@ -1,6 +1,7 @@
 """Chat routing and Ollama replies."""
 
 from .responses import (
+    format_channel_context,
     format_reply_context,
     get_response,
     is_allowed_poi_message,
@@ -11,6 +12,7 @@ from .responses import (
 )
 
 __all__ = [
+    "format_channel_context",
     "format_reply_context",
     "get_response",
     "is_allowed_poi_message",

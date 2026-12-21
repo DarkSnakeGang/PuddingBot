@@ -1,11 +1,13 @@
-"""CPU llama.cpp host for official Qwen3-4B GGUF.
+"""CPU llama.cpp host for official Qwen3 GGUF weights.
 
 The Discord process stays up while this module, on a background thread, frees the
-old Ollama files and leftover Qwen3-8B/Qwen4 weights, checks that the requested quant fits
+old Ollama files and leftover Qwen4 weights, checks that the requested model/quant fits
 RAM and disk, downloads it with resume, and starts llama-server bound to
-127.0.0.1. Nothing here runs at import time. The default is official Qwen3-4B
-Q4_K_M. A different quant is used only when LLM_QUANT names one, and a quant
-that does not fit is not replaced by another.
+127.0.0.1. Nothing here runs at import time. The default is official Qwen3-8B
+Q4_K_M. LLM_MODEL=Qwen3-4B keeps the smaller model. A different quant is used
+only when LLM_QUANT names one, and a quant that does not fit is not replaced by
+another. If the default 8B model does not fit and LLM_MODEL is unset, Qwen3-4B
+is used when that smaller file fits.
 """
 
 from __future__ import annotations
@@ -26,14 +28,23 @@ import requests
 
 GiB = 1024 ** 3
 
-# Official Qwen/Qwen3-4B-GGUF files. Sizes are exact file bytes from Hugging Face
-# (verified 2026-12-20: resolve URLs return HTTP 302, then Content-Length).
+# Official Qwen GGUF files. Sizes are exact file bytes from Hugging Face
+# (verified 2026-12-21: resolve URLs return HTTP 200 and Content-Length).
 # Dense weights, so resident bytes match the download.
+# Qwen3-8B-Q4_K_M.gguf SHA256 d98cdcbd03e17ce47681435b5150e34c1417f50b5c0019dd560e4882c5745785
 OFFICIAL_REPO = "https://huggingface.co/Qwen/Qwen3-4B-GGUF/resolve/main/"
-DEFAULT_MODEL = "Qwen3-4B"
+QWEN3_8B_REPO = "https://huggingface.co/Qwen/Qwen3-8B-GGUF/resolve/main/"
+DEFAULT_MODEL = "Qwen3-8B"
+FALLBACK_MODEL = "Qwen3-4B"
 DEFAULT_QUANT = "Q4_K_M"
 QWEN3_4B_Q4_K_M_BYTES = 2497280256
 QWEN3_4B_Q5_K_M_BYTES = 2889513184
+QWEN3_8B_Q4_K_M_BYTES = 5027783488
+QWEN3_8B_Q5_0_BYTES = 5720761152
+QWEN3_8B_Q5_K_M_BYTES = 5851112224
+QWEN3_8B_Q6_K_BYTES = 6725899040
+QWEN3_8B_Q8_0_BYTES = 8709518112
+DEFAULT_THINKING_BUDGET = 384
 LLAMA_RELEASE = os.getenv("LLM_LLAMA_RELEASE", "b13132")
 LLAMA_TARBALL = f"llama-{LLAMA_RELEASE}-bin-ubuntu-x64.tar.gz"
 LLAMA_URL = (
@@ -81,23 +92,49 @@ class Quant:
     repo: str = OFFICIAL_REPO
 
 
-def _qwen3_quant(name: str, size: int) -> Quant:
+def _qwen3_quant(model: str, name: str, size: int, repo: str) -> Quant:
     return Quant(
         name=name,
         download=size,
         resident=size,
-        shards=(Shard(f"Qwen3-4B-{name}.gguf", size),),
+        shards=(Shard(f"{model}-{name}.gguf", size),),
+        repo=repo,
     )
 
 
+def _model_quants(model: str, repo: str, sizes: Dict[str, int]) -> Tuple[Quant, ...]:
+    ordered = ("Q4_K_M", "Q5_K_M", "Q5_0", "Q6_K", "Q8_0")
+    return tuple(_qwen3_quant(model, name, sizes[name], repo) for name in ordered if name in sizes)
+
+
 # Default first. The others are explicit LLM_QUANT overrides only.
-QUANTS: Tuple[Quant, ...] = (
-    _qwen3_quant("Q4_K_M", QWEN3_4B_Q4_K_M_BYTES),
-    _qwen3_quant("Q5_K_M", QWEN3_4B_Q5_K_M_BYTES),
-    _qwen3_quant("Q5_0", 2823710976),
-    _qwen3_quant("Q6_K", 3306260704),
-    _qwen3_quant("Q8_0", 4280404704),
+QUANTS_4B: Tuple[Quant, ...] = _model_quants(
+    "Qwen3-4B",
+    OFFICIAL_REPO,
+    {
+        "Q4_K_M": QWEN3_4B_Q4_K_M_BYTES,
+        "Q5_K_M": QWEN3_4B_Q5_K_M_BYTES,
+        "Q5_0": 2823710976,
+        "Q6_K": 3306260704,
+        "Q8_0": 4280404704,
+    },
 )
+QUANTS_8B: Tuple[Quant, ...] = _model_quants(
+    "Qwen3-8B",
+    QWEN3_8B_REPO,
+    {
+        "Q4_K_M": QWEN3_8B_Q4_K_M_BYTES,
+        "Q5_K_M": QWEN3_8B_Q5_K_M_BYTES,
+        "Q5_0": QWEN3_8B_Q5_0_BYTES,
+        "Q6_K": QWEN3_8B_Q6_K_BYTES,
+        "Q8_0": QWEN3_8B_Q8_0_BYTES,
+    },
+)
+MODEL_QUANTS = {
+    "Qwen3-8B": QUANTS_8B,
+    "Qwen3-4B": QUANTS_4B,
+}
+QUANTS: Tuple[Quant, ...] = QUANTS_8B
 
 OLLAMA_STUB = """#!/bin/sh
 # Retired by PuddingBot. The previous startup script still calls ollama list/pull.
@@ -203,6 +240,53 @@ def reasoning_effort() -> str:
         print(f"[llm] LLM_REASONING_EFFORT={raw!r} is unknown; using off")
         return "off"
     return raw
+
+
+def thinking_budget() -> int:
+    n = env_int("LLM_THINKING_BUDGET", DEFAULT_THINKING_BUDGET)
+    if n < 64:
+        return 64
+    if n > 512:
+        print(f"[llm] LLM_THINKING_BUDGET={n} is too large for CPU chat; using 512")
+        return 512
+    return n
+
+
+def normalize_model_name(name: str) -> Optional[str]:
+    raw = (name or "").strip()
+    if not raw:
+        return None
+    folded = raw.lower().replace("_", "-").replace(":", "-")
+    aliases = {
+        "qwen3-8b": "Qwen3-8B",
+        "qwen3-8": "Qwen3-8B",
+        "8b": "Qwen3-8B",
+        "qwen3-4b": "Qwen3-4B",
+        "qwen3-4": "Qwen3-4B",
+        "4b": "Qwen3-4B",
+    }
+    if folded in aliases:
+        return aliases[folded]
+    for model in MODEL_QUANTS:
+        if model.lower() == folded:
+            return model
+    return None
+
+
+def requested_model() -> Tuple[str, bool]:
+    raw = os.getenv("LLM_MODEL", "").strip()
+    if not raw:
+        return DEFAULT_MODEL, False
+    matched = normalize_model_name(raw)
+    if matched:
+        return matched, True
+    print(f"[llm] LLM_MODEL={raw!r} is not a known model; using {DEFAULT_MODEL}")
+    return DEFAULT_MODEL, False
+
+
+def quants_for(model: Optional[str] = None) -> Tuple[Quant, ...]:
+    name = model or requested_model()[0]
+    return MODEL_QUANTS.get(name) or QUANTS
 
 
 def context_tokens() -> int:
@@ -406,9 +490,9 @@ def format_last_reply(timing: Optional[Dict[str, Any]] = None) -> Optional[str]:
     return f"Last reply: {wall_text}, {prompt_text}, {output_text}"
 
 
-def quant_by_name(name: str) -> Optional[Quant]:
+def quant_by_name(name: str, model: Optional[str] = None) -> Optional[Quant]:
     key = name.strip().upper().replace("-", "_")
-    for quant in QUANTS:
+    for quant in quants_for(model):
         if quant.name.upper().replace("-", "_") == key:
             return quant
     return None
@@ -757,21 +841,21 @@ def _is_weight_name(name: str) -> bool:
 
 
 def _is_managed_weight(name: str) -> bool:
-    return name.startswith("Qwen3-4B-") and _is_weight_name(name)
-
-
-def _is_legacy_weight(name: str) -> bool:
     return (
-        name.startswith("Qwen3-8B-") or name.startswith("Qwen4-35B-A3B-")
+        name.startswith("Qwen3-4B-") or name.startswith("Qwen3-8B-")
     ) and _is_weight_name(name)
 
 
+def _is_legacy_weight(name: str) -> bool:
+    return name.startswith("Qwen4-35B-A3B-") and _is_weight_name(name)
+
+
 def _is_previous_weight(name: str) -> bool:
-    if name.startswith("Qwen4-35B-A3B-") or name.startswith("Qwen3-8B-"):
+    if name.startswith("Qwen4-35B-A3B-"):
         return True
     lowered = name.lower()
     if lowered.endswith((".partial", ".part", ".tmp", ".download")):
-        return not name.startswith("Qwen3-4B-")
+        return not (name.startswith("Qwen3-4B-") or name.startswith("Qwen3-8B-"))
     return False
 
 
@@ -833,7 +917,7 @@ def delete_managed_ggufs(directory: Path, keep: Optional[Iterable[str]] = None) 
 
 
 def purge_previous_model_files(directory: Path) -> int:
-    """Delete leftover Qwen3-8B/Qwen4 weights and stale temp downloads. Keep Qwen3-4B files."""
+    """Delete leftover Qwen4 weights and stale temp downloads. Keep Qwen3-4B and Qwen3-8B files."""
     freed = 0
     if not directory.is_dir():
         return 0
@@ -850,9 +934,9 @@ def purge_previous_model_files(directory: Path) -> int:
         except OSError as exc:
             print(f"[llm] could not remove {path}: {exc}")
     if freed:
-        print(f"[llm] freed {fmt_bytes(freed)} of leftover Qwen3-8B/Qwen4 weights and temp downloads")
+        print(f"[llm] freed {fmt_bytes(freed)} of leftover Qwen4 weights and temp downloads")
     else:
-        print("[llm] no leftover Qwen3-8B/Qwen4 weights to remove")
+        print("[llm] no leftover Qwen4 weights to remove")
     return freed
 
 
@@ -880,16 +964,18 @@ def choose_quant(
     margin: int,
     reserve: int,
     forced: Optional[str] = None,
+    model: Optional[str] = None,
 ) -> Decision:
     """Use the default quant, or LLM_QUANT when set. Never substitute a different quant."""
     requested = (forced or "").strip() or DEFAULT_QUANT
-    quant = quant_by_name(requested)
+    model_name = model or requested_model()[0]
+    quant = quant_by_name(requested, model=model_name)
     if quant is None:
         print(f"[llm] LLM_QUANT={requested!r} is not a known quant; nothing will be downloaded")
         return Decision(
             quant=None,
             reason=(
-                f"LLM_QUANT={requested} is not a known Qwen3-4B quant. "
+                f"LLM_QUANT={requested} is not a known {model_name} quant. "
                 "Nothing was downloaded. The rest of the bot keeps running."
             ),
             fallback_from=requested,
@@ -1100,6 +1186,8 @@ def ensure_binary(directory: Path, *, http_get: Optional[Callable[..., Any]] = N
 def server_command(binary: Path, model: Path, port: int, threads: int, ctx: int, effort: str) -> List[str]:
     thinking = effort != "off"
     iq = uses_iq_sampling(model)
+    # Keep reasoning available so a later request can enable a short capped think.
+    # Casual payloads still send enable_thinking=false and /no_think.
     command = [
         str(binary),
         "-m",
@@ -1125,9 +1213,9 @@ def server_command(binary: Path, model: Path, port: int, threads: int, ctx: int,
         "off",
         "--no-reasoning-preserve",
         "--reasoning",
-        "on" if thinking else "off",
+        "on" if thinking else "auto",
         "--reasoning-budget",
-        "-1" if thinking else "0",
+        "-1" if thinking else str(thinking_budget()),
         "--temp",
         "1.0" if thinking else "0.4",
         "--top-p",
@@ -1155,10 +1243,13 @@ def build_chat_payload(
     effort: str,
     max_tokens: int,
     tool_choice: Optional[str] = None,
+    thinking: Optional[bool] = None,
+    thinking_budget_tokens: Optional[int] = None,
 ) -> Dict[str, Any]:
-    thinking = effort != "off"
+    use_thinking = effort != "off" if thinking is None else bool(thinking)
+    budget = thinking_budget() if thinking_budget_tokens is None else int(thinking_budget_tokens)
     copied = [dict(message) for message in messages]
-    if not thinking:
+    if not use_thinking:
         for index in range(len(copied) - 1, -1, -1):
             if copied[index].get("role") != "user":
                 continue
@@ -1169,15 +1260,17 @@ def build_chat_payload(
     payload: Dict[str, Any] = {
         "model": MODEL_ALIAS,
         "messages": copied,
-        "temperature": 1.0 if thinking else 0.4,
-        "top_p": 0.95 if thinking else 0.8,
-        "presence_penalty": 0.0 if thinking else 0.5,
+        "temperature": 1.0 if use_thinking else 0.4,
+        "top_p": 0.95 if use_thinking else 0.8,
+        "presence_penalty": 0.0 if use_thinking else 0.5,
         "max_tokens": max_tokens,
         "cache_prompt": True,
         "chat_template_kwargs": {
-            "reasoning_effort": effort,
-            "enable_thinking": thinking,
+            "reasoning_effort": effort if use_thinking else "off",
+            "enable_thinking": use_thinking,
         },
+        "thinking_budget_tokens": budget if use_thinking else 0,
+        "reasoning_budget_tokens": budget if use_thinking else 0,
     }
     if tools:
         payload["tools"] = list(tools)
@@ -1381,17 +1474,24 @@ def chat_completion(
     tools: Optional[Sequence[Dict[str, Any]]] = None,
     timeout: int = 600,
     tool_choice: Optional[str] = None,
+    thinking: Optional[bool] = None,
 ) -> Dict[str, Any]:
     recover_if_healthy()
     state, detail = get_status()
     if state != "ready":
         raise LLMError(detail or "model is not ready", kind="not_ready")
+    effort = reasoning_effort()
+    use_thinking = effort != "off" if thinking is None else bool(thinking)
+    budget = thinking_budget()
+    max_tokens = max_output_tokens() + (budget if use_thinking else 0)
     payload = build_chat_payload(
         messages,
         tools,
-        reasoning_effort(),
-        max_output_tokens(),
+        effort if use_thinking else "off",
+        max_tokens,
         tool_choice=tool_choice,
+        thinking=use_thinking,
+        thinking_budget_tokens=budget if use_thinking else 0,
     )
     try:
         return _post_chat(payload, timeout)
@@ -1499,7 +1599,11 @@ def _boot() -> None:
             print(f"[llm] using LLM_MODEL_PATH={model_path}")
         else:
             decision = _choose_with_per_quant_reclaim(
-                snapshot, directory, disk_margin(), ram_reserve(), os.getenv("LLM_QUANT", "").strip() or None
+                snapshot,
+                directory,
+                disk_margin(),
+                ram_reserve(),
+                os.getenv("LLM_QUANT", "").strip() or None,
             )
             if decision.quant is None:
                 freed = prepare_model_files(directory, decision)
@@ -1553,9 +1657,14 @@ def _choose_with_per_quant_reclaim(
     margin: int,
     reserve: int,
     forced: Optional[str],
+    model: Optional[str] = None,
 ) -> Decision:
     requested = (forced or "").strip() or DEFAULT_QUANT
-    quant = quant_by_name(requested)
+    model_name, explicit_model = requested_model()
+    if model:
+        model_name = model
+        explicit_model = True
+    quant = quant_by_name(requested, model=model_name)
     if quant is None:
         return choose_quant(
             mem_total=snapshot.mem_total,
@@ -1565,10 +1674,11 @@ def _choose_with_per_quant_reclaim(
             margin=margin,
             reserve=reserve,
             forced=requested,
+            model=model_name,
         )
     on_disk_size = quant_bytes_on_disk(directory, quant)
     managed = managed_gguf_bytes(directory)
-    return choose_quant(
+    decision = choose_quant(
         mem_total=snapshot.mem_total,
         disk_free=snapshot.disk_free,
         on_disk={quant.name: on_disk_size},
@@ -1576,6 +1686,24 @@ def _choose_with_per_quant_reclaim(
         margin=margin,
         reserve=reserve,
         forced=quant.name,
+        model=model_name,
+    )
+    if decision.quant is not None or explicit_model or model_name != DEFAULT_MODEL:
+        return decision
+    fallback = quant_by_name(requested, model=FALLBACK_MODEL)
+    if fallback is None:
+        return decision
+    print(f"[llm] {model_name} {quant.name} does not fit; trying {FALLBACK_MODEL} {fallback.name}")
+    fallback_on_disk = quant_bytes_on_disk(directory, fallback)
+    return choose_quant(
+        mem_total=snapshot.mem_total,
+        disk_free=snapshot.disk_free,
+        on_disk={fallback.name: fallback_on_disk},
+        reclaimable=max(0, managed - fallback_on_disk),
+        margin=margin,
+        reserve=reserve,
+        forced=fallback.name,
+        model=FALLBACK_MODEL,
     )
 
 

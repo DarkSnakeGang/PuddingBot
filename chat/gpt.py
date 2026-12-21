@@ -28,6 +28,8 @@ from chat.fss_tools import (
     fss_stats,
     fss_unheld,
 )
+from chat.player_match import resolve_player_token
+from chat.snake_wiki import snake_wiki
 
 # Parsed by the previous updater. Do not rename or reformat this assignment.
 OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "qwen3:0.6b")
@@ -38,6 +40,11 @@ TOOL_RESULT_CHARS = 8000
 FSS_TOOL_NAMES = frozenset(
     {"fss_player", "fss_record", "fss_stats", "fss_compare", "fss_career", "fss_unheld"}
 )
+WIKI_TOOL_NAMES = frozenset({"snake_wiki", "wiki_search"})
+RECENT_KIND_ALIASES = frozenset(
+    {"recent", "recent-wrs", "recentwrs", "new", "new-wrs", "latest", "activity-wrs"}
+)
+_TURN = threading.local()
 REPLY_LIMIT = 3800
 CE_DISPLAY_PARAM = (
     "Mix=base+CE, No CE/Off=base only, CE/Only=CE only. Leaderboard filters, never categories."
@@ -71,6 +78,15 @@ FSS_POPULAR_RETRY_REMINDER = (
     "Call fss_stats now with kind=popular and limit set to the requested top N (default 8). "
     "Answer only from the tool result and name the metric it reports "
     "(submitted runs, distinct players, unique WR holders, WR flips)."
+)
+FSS_RECENT_RETRY_REMINDER = (
+    "That draft is unverified. You HAVE live public FastSnakeStats access. "
+    "Call fss_stats now with kind=recent and days set to the requested window (default 7). "
+    "Answer only from the tool result."
+)
+WIKI_RETRY_REMINDER = (
+    "That draft is unverified. Call snake_wiki now for the Google Snake mechanic or mod. "
+    "Answer only from the wiki result."
 )
 FSS_UNVERIFIED_REPLY = (
     "I couldn't verify that FastSnakeStats lookup just now, so I won't guess a world record. "
@@ -448,20 +464,21 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "fss_stats",
-            "description": "Rankings, leaderboards, or category popularity. kind=popular for most-played modes.",
+            "description": "Rankings, popularity, or recent WRs. kind=recent or rankings+mode.",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "kind": {"type": "string", "description": "rankings|leaderboard|popular"},
-                    "apples": {"type": "string", "description": "Board apples"},
-                    "speed": {"type": "string", "description": "Board speed"},
-                    "size": {"type": "string", "description": "Board size"},
+                    "kind": {"type": "string", "description": "rankings|leaderboard|popular|recent"},
+                    "apples": {"type": "string", "description": "Apples"},
+                    "speed": {"type": "string", "description": "Speed"},
+                    "size": {"type": "string", "description": "Size"},
                     "mode": {"type": "string", "description": "Mode"},
                     "run": {"type": "string", "description": "Run"},
                     "date": {"type": "string", "description": "YYYY-MM-DD"},
+                    "days": {"type": "integer", "description": "Days"},
                     "ce_display": {"type": "string", "description": CE_DISPLAY_PARAM},
                     "country": {"type": "string", "description": "Country"},
-                    "limit": {"type": "integer", "description": "Rows"},
+                    "limit": {"type": "integer", "description": "N"},
                 },
             },
         },
@@ -495,6 +512,24 @@ TOOLS = [
                     "player": {"type": "string", "description": "Player name"},
                     "tied": {"type": "string", "description": "all|untied|tied"},
                     "ce_display": {"type": "string", "description": CE_DISPLAY_PARAM},
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "snake_wiki",
+            "description": (
+                "Google Snake Fandom wiki and DarkSnakeGang mod lookup. "
+                "Use for mode mechanics, coils, PuddingMod, MoreMenu, Level Editor, Mouse Mod, Mod Loader."
+            ),
+            "parameters": {
+                "type": "object",
+                "required": ["query"],
+                "properties": {
+                    "query": {"type": "string", "description": "Mode, mechanic, coil, or mod name"},
+                    "title": {"type": "string", "description": "Exact wiki page title if known"},
                 },
             },
         },
@@ -872,15 +907,47 @@ def _tool_calls(message: Dict[str, Any]) -> List[Dict[str, Any]]:
     return calls
 
 
+def set_turn_context(**kwargs: Any) -> None:
+    for key, value in kwargs.items():
+        setattr(_TURN, key, value)
+
+
+def clear_turn_context() -> None:
+    for key in ("speaker_player", "mention_players", "speaker_unmatched"):
+        if hasattr(_TURN, key):
+            delattr(_TURN, key)
+
+
+def _resolved_player(value: Any) -> str:
+    return resolve_player_token(
+        str(value or ""),
+        getattr(_TURN, "speaker_player", None),
+        getattr(_TURN, "mention_players", None) or {},
+    )
+
+
 def _run_tool(name: str, args: Dict[str, Any]) -> str:
     try:
         if name == "web_search":
             return web_search(str(args.get("query") or ""))
         if name in ("fetch_page", "web_fetch"):
             return fetch_page(str(args.get("url") or ""))
+        if name in WIKI_TOOL_NAMES:
+            return snake_wiki(
+                query=str(args.get("query") or args.get("q") or ""),
+                title=str(args.get("title") or args.get("page") or ""),
+            )
         if name == "fss_player":
+            player = _resolved_player(args.get("player") or args.get("player_name") or args.get("name") or "")
+            if not player:
+                return "fss_player error: missing player name"
+            if player.lower() in {"me", "i", "my", "myself"} and getattr(_TURN, "speaker_unmatched", False):
+                return (
+                    "fss_player error: Discord username did not match a FastSnakeStats player. "
+                    "Ask for their FastSnakeStats name."
+                )
             return fss_player(
-                str(args.get("player") or args.get("player_name") or args.get("name") or ""),
+                player,
                 date=args.get("date"),
                 ce_display=args.get("ce_display"),
             )
@@ -897,14 +964,20 @@ def _run_tool(name: str, args: Dict[str, Any]) -> str:
             return fss_stats(**args)
         if name == "fss_compare":
             return fss_compare(
-                str(args.get("player_a") or args.get("player1") or args.get("a") or ""),
-                str(args.get("player_b") or args.get("player2") or args.get("b") or ""),
+                _resolved_player(args.get("player_a") or args.get("player1") or args.get("a") or ""),
+                _resolved_player(args.get("player_b") or args.get("player2") or args.get("b") or ""),
                 date=args.get("date"),
                 ce_display=args.get("ce_display"),
             )
         if name == "fss_career":
+            player = _resolved_player(args.get("player") or args.get("player_name") or args.get("name") or "")
+            if player.lower() in {"me", "i", "my", "myself"} and getattr(_TURN, "speaker_unmatched", False):
+                return (
+                    "fss_career error: Discord username did not match a FastSnakeStats player. "
+                    "Ask for their FastSnakeStats name."
+                )
             return fss_career(
-                str(args.get("player") or args.get("player_name") or args.get("name") or ""),
+                player,
                 tied=args.get("tied"),
                 ce_display=args.get("ce_display"),
             )
@@ -946,14 +1019,69 @@ def strip_thinking(text: str) -> str:
     return cleaned.strip()
 
 
+_CURRENT_MESSAGE_RE = re.compile(
+    r"(?:^|\n)Current message:\s*(.*)\Z",
+    re.IGNORECASE | re.DOTALL,
+)
+
+
 def latest_user_text(messages: List[Dict[str, Any]]) -> str:
     for message in reversed(messages or []):
         if message.get("role") != "user":
             continue
         content = message.get("content")
         if isinstance(content, str):
-            return content.replace("/no_think", "").strip()
+            text = content.replace("/no_think", "").strip()
+            match = _CURRENT_MESSAGE_RE.search(text)
+            if match:
+                return match.group(1).strip()
+            return text
     return ""
+
+
+def needs_capped_thinking(text: str) -> bool:
+    """True for multi-step comparisons, stats math, or complex analysis. Casual chat stays fast."""
+    lowered = re.sub(r"\s+", " ", (text or "").lower()).strip()
+    if not lowered:
+        return False
+    if re.search(r"\b(?:compare|versus|vs\.?|difference between|which is better)\b", lowered):
+        return True
+    if re.search(
+        r"\b(?:percent|percentage|average|ratio|how much faster|how many more|"
+        r"calculate|math|times as|out of)\b",
+        lowered,
+    ):
+        return True
+    if re.search(r"\b(?:analy[sz]e|analysis|trade-?offs?|why is|explain why|step by step)\b", lowered):
+        return True
+    if re.search(r"\bif\b.+\bthen\b", lowered) and len(lowered) > 40:
+        return True
+    return False
+
+
+def looks_like_wiki_query(text: str) -> bool:
+    lowered = re.sub(r"\s+", " ", (text or "").lower()).strip()
+    if not lowered:
+        return False
+    if looks_like_fss_query(lowered):
+        return False
+    wiki_words = bool(
+        re.search(
+            r"\b(?:mechanic|mechanics|how does|coil|tail hug|puddingmod|pudding mod|"
+            r"moremenu|more menu|level editor|mouse mod|mouse mode|mod loader|"
+            r"remixmod|chess mode|candy mode|wiki)\b",
+            lowered,
+        )
+    )
+    mode_hit = bool(_FSS_MODE_RE.search(lowered))
+    asks_meaning = bool(re.search(r"\b(?:what is|what's|whats|how does|explain)\b", lowered))
+    if wiki_words:
+        return True
+    if mode_hit and asks_meaning and not re.search(r"\b(?:wr|record|who has|holder)\b", lowered):
+        return True
+    if re.search(r"\bmode\b", lowered) and asks_meaning:
+        return True
+    return False
 
 
 def looks_like_top_player_query(text: str) -> bool:
@@ -962,6 +1090,8 @@ def looks_like_top_player_query(text: str) -> bool:
     if not lowered:
         return False
     if re.search(r"\b(?:top|best|greatest|leading)\s+(?:\d+\s+)?players?\b", lowered):
+        return True
+    if re.search(r"\b(?:top|best|greatest|leading)\b(?:\s+\S+){0,4}\s+players?\b", lowered):
         return True
     if re.search(r"\b(?:who(?:'s| is| are)?\s+)?(?:the\s+)?best\s+players?\b", lowered):
         return True
@@ -992,7 +1122,22 @@ def top_n_from_query(text: str, default: int = 5) -> int:
         value = int(match.group(1))
     except ValueError:
         return default
-    return max(1, min(value, 15))
+    return max(1, min(value, 25))
+
+
+def looks_like_recent_wr_query(text: str) -> bool:
+    lowered = re.sub(r"\s+", " ", (text or "").lower()).strip()
+    if not lowered:
+        return False
+    if re.search(r"\b(?:recent|new|latest)\b.+\b(?:wrs?|records?)\b", lowered):
+        return True
+    if re.search(r"\b(?:wrs?|records?)\b.+\b(?:this week|lately|recently|today)\b", lowered):
+        return True
+    if re.search(r"\bwhat(?:'s|s| is) been happening(?: lately)?\b", lowered):
+        return True
+    if re.search(r"\bany new wrs?\b", lowered):
+        return True
+    return False
 
 
 def looks_like_popular_category_query(text: str) -> bool:
@@ -1061,6 +1206,12 @@ def looks_like_fss_query(text: str) -> bool:
     if re.search(r"\b(?:career|wr[- ]days)\b", lowered):
         return True
     if re.search(r"\bhow many\b.+\b(?:records?|wrs?)\b", lowered):
+        return True
+    if re.search(r"\b(?:recent|new|latest|this week|lately)\b.+\b(?:wrs?|records?)\b", lowered):
+        return True
+    if re.search(r"\b(?:wrs?|records?)\b.+\b(?:this week|lately|recently)\b", lowered):
+        return True
+    if re.search(r"\bwhat(?:'s|s| is) been happening\b", lowered):
         return True
     if re.search(
         r"\b(?:who has|who holds|who owns|holder of|current wr|world records?|\bwrs?\b)\b",
@@ -1204,15 +1355,31 @@ def needs_fss_tool_retry(messages: List[Dict[str, Any]], reply: str) -> bool:
     if looks_like_fss_query(user_text):
         return True
     players = mentioned_fss_players(user_text)
+    speaker = getattr(_TURN, "speaker_player", None)
+    if speaker and looks_like_self_or_player_query(user_text):
+        players = list(players) + [speaker]
     if players and (looks_like_player_question(user_text) or looks_like_player_claim(reply)):
         return True
     return False
+
+
+def looks_like_self_or_player_query(text: str) -> bool:
+    from chat.player_match import looks_like_self_query
+
+    return looks_like_self_query(text) or looks_like_player_question(text)
 
 
 def named_player_lookup(messages: List[Dict[str, Any]]) -> List[str]:
     """Player names that need fss_player/fss_career rather than a category WR lookup."""
     user_text = latest_user_text(messages)
     players = mentioned_fss_players(user_text)
+    speaker = getattr(_TURN, "speaker_player", None)
+    if speaker and looks_like_self_or_player_query(user_text) and speaker not in players:
+        players = [speaker] + players
+    mention_players = getattr(_TURN, "mention_players", None) or {}
+    for player in mention_players.values():
+        if player and player not in players and looks_like_player_question(user_text):
+            players.append(player)
     if not players:
         return []
     if looks_like_fss_query(user_text) and not looks_like_player_question(user_text):
@@ -1237,9 +1404,15 @@ def retry_reminder_for(messages: List[Dict[str, Any]]) -> str:
         return f"{FSS_POPULAR_RETRY_REMINDER} Use limit={limit}."
     if looks_like_top_player_query(user_text):
         limit = top_n_from_query(user_text)
+        mode_hint = ""
+        mode_match = _FSS_MODE_RE.search(user_text)
+        if mode_match:
+            mode_hint = f" Set mode={mode_match.group(0)}."
         return (
-            f"{FSS_STATS_RETRY_REMINDER} Use limit={limit}."
+            f"{FSS_STATS_RETRY_REMINDER} Use limit={limit}.{mode_hint}"
         )
+    if looks_like_recent_wr_query(user_text):
+        return FSS_RECENT_RETRY_REMINDER
     return FSS_RETRY_REMINDER
 
 
@@ -1309,8 +1482,27 @@ def format_popular_reply(tool_text: str) -> str:
     return _clean_reply("Live FastSnakeStats category popularity:\n" + "\n".join(lines[:28]))
 
 
-def _inject_fss_stats(working: List[Dict[str, Any]], limit: int, kind: str = "rankings") -> str:
+def ranking_filters_from_query(text: str) -> Dict[str, str]:
+    extra: Dict[str, str] = {}
+    lowered = text or ""
+    mode_match = _FSS_MODE_RE.search(lowered)
+    if mode_match:
+        extra["mode"] = mode_match.group(0)
+    run_match = re.search(r"\b(25|50|100)\s*apples?\b|\b(all(?: apples)?|hs|high score)\b", lowered, re.I)
+    if run_match:
+        extra["run"] = next(group for group in run_match.groups() if group)
+    return extra
+
+
+def _inject_fss_stats(
+    working: List[Dict[str, Any]],
+    limit: int,
+    kind: str = "rankings",
+    extra: Optional[Dict[str, Any]] = None,
+) -> str:
     args = {"kind": kind, "limit": limit}
+    if extra:
+        args.update({key: value for key, value in extra.items() if value})
     print(f"[llm] FSS ranking guardrail: calling fss_stats({args})")
     result = _run_tool("fss_stats", args)
     working.append(
@@ -1403,16 +1595,26 @@ def _complete(
     retry_timeout: int,
     status_notify,
     tool_choice: Optional[str] = None,
+    thinking: Optional[bool] = None,
 ) -> Dict[str, Any]:
     kwargs = {}
     if tool_choice:
         kwargs["tool_choice"] = tool_choice
+    if thinking:
+        kwargs["thinking"] = True
     try:
         return llm_host.chat_completion(messages, tools=tools, timeout=timeout, **kwargs)
     except llm_host.LLMError as exc:
         if tool_choice and exc.kind == "http" and exc.status_code == 400:
             print(f"[llm] tool_choice={tool_choice!r} rejected; retrying with auto")
-            return llm_host.chat_completion(messages, tools=tools, timeout=timeout)
+            retry_kwargs = dict(kwargs)
+            retry_kwargs.pop("tool_choice", None)
+            return llm_host.chat_completion(messages, tools=tools, timeout=timeout, **retry_kwargs)
+        if thinking is not None and exc.kind == "http" and exc.status_code == 400:
+            print("[llm] thinking payload rejected; retrying without thinking override")
+            retry_kwargs = dict(kwargs)
+            retry_kwargs.pop("thinking", None)
+            return llm_host.chat_completion(messages, tools=tools, timeout=timeout, **retry_kwargs)
         if exc.kind not in ("timeout", "connection"):
             raise
         _notify(status_notify, "The AI is taking a while - trying one more time, hang on...")
@@ -1429,6 +1631,9 @@ def _generate(messages: List[Dict[str, Any]], status_notify) -> str:
     tool_choice: Optional[str] = None
     turns = 0
     max_turns = rounds
+    thinking = needs_capped_thinking(latest_user_text(messages))
+    if thinking:
+        print("[llm] selective capped thinking enabled for this turn")
 
     while turns < max_turns:
         turns += 1
@@ -1439,6 +1644,7 @@ def _generate(messages: List[Dict[str, Any]], status_notify) -> str:
             retry_timeout,
             status_notify,
             tool_choice=tool_choice,
+            thinking=thinking,
         )
         tool_choice = None
         calls = _tool_calls(message)
@@ -1477,7 +1683,20 @@ def _generate(messages: List[Dict[str, Any]], status_notify) -> str:
                     if ranking_query:
                         if working and working[-1].get("role") == "assistant":
                             working.pop()
-                        result = _inject_fss_stats(working, top_n_from_query(latest_user_text(messages)))
+                        result = _inject_fss_stats(
+                            working,
+                            top_n_from_query(latest_user_text(messages)),
+                            extra=ranking_filters_from_query(latest_user_text(messages)),
+                        )
+                        called_tools.append("fss_stats")
+                        tool_chunks.append(result)
+                        _notify(status_notify, "Checking FastSnakeStats...")
+                        max_turns += 1
+                        continue
+                    if looks_like_recent_wr_query(latest_user_text(messages)):
+                        if working and working[-1].get("role") == "assistant":
+                            working.pop()
+                        result = _inject_fss_stats(working, 10, kind="recent", extra={"days": 7})
                         called_tools.append("fss_stats")
                         tool_chunks.append(result)
                         _notify(status_notify, "Checking FastSnakeStats...")
@@ -1500,7 +1719,11 @@ def _generate(messages: List[Dict[str, Any]], status_notify) -> str:
                         continue
                     if working and working[-1].get("role") == "assistant":
                         working.pop()
-                    result = _inject_fss_stats(working, top_n_from_query(latest_user_text(messages)))
+                    result = _inject_fss_stats(
+                        working,
+                        top_n_from_query(latest_user_text(messages)),
+                        extra=ranking_filters_from_query(latest_user_text(messages)),
+                    )
                     called_tools.append("fss_stats")
                     tool_chunks.append(result)
                     _notify(status_notify, "Checking FastSnakeStats...")
@@ -1552,6 +1775,56 @@ def _generate(messages: List[Dict[str, Any]], status_notify) -> str:
                 if looks_like_missing_fss_access_claim(cleaned):
                     print("[llm] FSS access guardrail: refusing false no-access claim")
                     return FSS_UNVERIFIED_REPLY
+                if (
+                    looks_like_wiki_query(latest_user_text(messages))
+                    and not any(name in WIKI_TOOL_NAMES for name in called_tools)
+                ):
+                    if not skipped_retry_used:
+                        skipped_retry_used = True
+                        print("[llm] wiki guardrail: retrying for snake_wiki")
+                        if working and working[-1].get("role") == "assistant":
+                            working.pop()
+                        working.append({"role": "user", "content": WIKI_RETRY_REMINDER})
+                        tool_choice = "required"
+                        max_turns += 1
+                        continue
+                    if working and working[-1].get("role") == "assistant":
+                        working.pop()
+                    query = latest_user_text(messages)
+                    print(f"[llm] wiki guardrail: calling snake_wiki({query!r})")
+                    result = _run_tool("snake_wiki", {"query": query})
+                    called_tools.append("snake_wiki")
+                    tool_chunks.append(result)
+                    working.append(
+                        {
+                            "role": "assistant",
+                            "content": "",
+                            "tool_calls": [
+                                {
+                                    "id": "guard_snake_wiki",
+                                    "type": "function",
+                                    "function": {
+                                        "name": "snake_wiki",
+                                        "arguments": json.dumps({"query": query}),
+                                    },
+                                }
+                            ],
+                        }
+                    )
+                    working.append(
+                        {
+                            "role": "tool",
+                            "tool_call_id": "guard_snake_wiki",
+                            "name": "snake_wiki",
+                            "content": (
+                                "Google Snake wiki data. Use this as the mechanics source of truth.\n"
+                                f"<<<WIKI DATA>>>\n{str(result).replace('<<<', '').replace('>>>', '')}\n<<<END WIKI DATA>>>"
+                            )[:TOOL_RESULT_CHARS],
+                        }
+                    )
+                    _notify(status_notify, "Checking the Snake wiki...")
+                    max_turns += 1
+                    continue
                 return _with_sources(cleaned, tool_chunks)
             break
         if named_player_lookup(messages) and not any(
@@ -1596,6 +1869,7 @@ def _generate(messages: List[Dict[str, Any]], status_notify) -> str:
                     default=8 if popular_query else 5,
                 ),
                 kind="popular" if popular_query else "rankings",
+                extra=None if popular_query else ranking_filters_from_query(latest_user_text(messages)),
             )
             called_tools.append("fss_stats")
             tool_chunks.append(result)
@@ -1609,7 +1883,20 @@ def _generate(messages: List[Dict[str, Any]], status_notify) -> str:
                 _notify(status_notify, "Opening a page...")
             elif call["name"] in FSS_TOOL_NAMES:
                 _notify(status_notify, "Checking FastSnakeStats...")
+            elif call["name"] in WIKI_TOOL_NAMES:
+                _notify(status_notify, "Checking the Snake wiki...")
             args = call["arguments"]
+            if (
+                call["name"] == "fss_stats"
+                and looks_like_recent_wr_query(latest_user_text(messages))
+                and not looks_like_top_player_query(latest_user_text(messages))
+                and not looks_like_popular_category_query(latest_user_text(messages))
+            ):
+                kind = str(args.get("kind") or "").strip().lower()
+                if kind not in RECENT_KIND_ALIASES:
+                    args = dict(args)
+                    args["kind"] = "recent"
+                    args.setdefault("days", 7)
             if (
                 call["name"] == "fss_stats"
                 and looks_like_popular_category_query(latest_user_text(messages))
@@ -1632,7 +1919,15 @@ def _generate(messages: List[Dict[str, Any]], status_notify) -> str:
             called_tools.append(call["name"])
             result = _run_tool(call["name"], args)
             tool_chunks.append(result)
-            wrapped = _fss_payload(result) if call["name"] in FSS_TOOL_NAMES else _untrusted(result)
+            if call["name"] in FSS_TOOL_NAMES:
+                wrapped = _fss_payload(result)
+            elif call["name"] in WIKI_TOOL_NAMES:
+                wrapped = (
+                    "Google Snake wiki data. Use this as the mechanics source of truth.\n"
+                    f"<<<WIKI DATA>>>\n{str(result).replace('<<<', '').replace('>>>', '')}\n<<<END WIKI DATA>>>"
+                )
+            else:
+                wrapped = _untrusted(result)
             working.append(
                 {
                     "role": "tool",
@@ -1642,7 +1937,7 @@ def _generate(messages: List[Dict[str, Any]], status_notify) -> str:
                 }
             )
 
-    message = _complete(working, None, timeout, retry_timeout, status_notify)
+    message = _complete(working, None, timeout, retry_timeout, status_notify, thinking=thinking)
     raw = (message.get("content") or "") if isinstance(message.get("content"), str) else ""
     cleaned = _clean_reply(raw)
     if not tool_chunks and needs_fss_tool_retry(messages, cleaned):
@@ -1653,8 +1948,15 @@ def _generate(messages: List[Dict[str, Any]], status_notify) -> str:
             )
             return _with_sources(format_popular_reply(result), [result])
         if looks_like_top_player_query(latest_user_text(messages)):
-            result = fss_stats(kind="rankings", limit=top_n_from_query(latest_user_text(messages)))
+            result = fss_stats(
+                kind="rankings",
+                limit=top_n_from_query(latest_user_text(messages)),
+                **ranking_filters_from_query(latest_user_text(messages)),
+            )
             return _with_sources(format_rankings_reply(result), [result])
+        if looks_like_recent_wr_query(latest_user_text(messages)):
+            result = fss_stats(kind="recent", days=7, limit=10)
+            return _with_sources(result, [result])
         return _safe_unverified_reply(cleaned)
     if not player_tools_satisfied(messages, called_tools):
         return FSS_UNVERIFIED_REPLY
@@ -1669,7 +1971,11 @@ def _generate(messages: List[Dict[str, Any]], status_notify) -> str:
     if looks_like_top_player_query(latest_user_text(messages)) and not ranking_tools_satisfied(
         messages, called_tools
     ):
-        result = fss_stats(kind="rankings", limit=top_n_from_query(latest_user_text(messages)))
+        result = fss_stats(
+            kind="rankings",
+            limit=top_n_from_query(latest_user_text(messages)),
+            **ranking_filters_from_query(latest_user_text(messages)),
+        )
         return _with_sources(format_rankings_reply(result), [result])
     if looks_like_top_player_query(latest_user_text(messages)) and tool_chunks:
         stats_text = next(
