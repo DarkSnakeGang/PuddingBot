@@ -38,7 +38,7 @@ TOOL_RESULT_CHARS = 8000
 FSS_TOOL_NAMES = frozenset(
     {"fss_player", "fss_record", "fss_stats", "fss_compare", "fss_career", "fss_unheld"}
 )
-REPLY_LIMIT = 1900
+REPLY_LIMIT = 3800
 CE_DISPLAY_PARAM = (
     "Mix=base+CE, No CE/Off=base only, CE/Only=CE only. Leaderboard filters, never categories."
 )
@@ -57,6 +57,12 @@ FSS_RETRY_REMINDER = (
     "or from earlier chat. Call the matching tool now: fss_record for who holds a WR, "
     "fss_player or fss_career for a named player, fss_compare, fss_unheld, "
     "or fss_stats. Defaults: 1 Apple, Normal, Standard. Then answer only from the tool result."
+)
+FSS_STATS_RETRY_REMINDER = (
+    "That draft is unverified. Do not rank players from the system prompt or community lore. "
+    "Call fss_stats now with kind=rankings and limit set to the requested top N (default 5). "
+    "Use the live ranking and the notable holds in the tool result. "
+    "Do not list Google Snake's creator or mod developers as top players unless they appear in that ranking."
 )
 FSS_UNVERIFIED_REPLY = (
     "I couldn't verify that FastSnakeStats lookup just now, so I won't guess a world record. "
@@ -434,7 +440,7 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "fss_stats",
-            "description": "Rankings, or a leaderboard if kind=leaderboard.",
+            "description": "Top players, rankings, notable holds. kind=leaderboard for one board.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -942,11 +948,52 @@ def latest_user_text(messages: List[Dict[str, Any]]) -> str:
     return ""
 
 
+def looks_like_top_player_query(text: str) -> bool:
+    """True for top-player, best-player, leaderboard-leader, and notable-run questions."""
+    lowered = re.sub(r"\s+", " ", (text or "").lower()).strip()
+    if not lowered:
+        return False
+    if re.search(r"\b(?:top|best|greatest|leading)\s+(?:\d+\s+)?players?\b", lowered):
+        return True
+    if re.search(r"\b(?:who(?:'s| is| are)?\s+)?(?:the\s+)?best\s+players?\b", lowered):
+        return True
+    if re.search(r"\bplayers?\s+with\s+(?:the\s+)?(?:most|notable|note[\s-]?worthy)\b", lowered):
+        return True
+    if re.search(r"\b(?:notable|note[\s-]?worthy)\s+(?:runs?|records?|holds?)\b", lowered):
+        return True
+    if re.search(r"\bleaderboard\s+leaders?\b", lowered):
+        return True
+    if re.search(r"\b(?:leaderboards?|rankings?)\b", lowered) and re.search(
+        r"\b(?:players?|runs?|records?|wrs?|snake|top|best)\b",
+        lowered,
+    ):
+        return True
+    if re.search(r"\b(?:summar(?:y|ize|ise)|summeri[sz]e)\b", lowered) and re.search(
+        r"\b(?:players?|runs?|records?|leaderboards?|rankings?)\b",
+        lowered,
+    ):
+        return True
+    return False
+
+
+def top_n_from_query(text: str, default: int = 5) -> int:
+    match = re.search(r"\btop\s+(\d+)\b", (text or "").lower())
+    if not match:
+        return default
+    try:
+        value = int(match.group(1))
+    except ValueError:
+        return default
+    return max(1, min(value, 15))
+
+
 def looks_like_fss_query(text: str) -> bool:
     """True when the latest user message is asking for a live FastSnakeStats lookup."""
     lowered = re.sub(r"\s+", " ", (text or "").lower()).strip()
     if not lowered:
         return False
+    if looks_like_top_player_query(lowered):
+        return True
     if re.search(r"\b(?:unheld|never[- ]held)\b", lowered):
         return True
     if re.search(r"\bcompare\b.+\b(?:and|vs\.?|versus|with)\b", lowered):
@@ -964,6 +1011,7 @@ def looks_like_fss_query(text: str) -> bool:
         "snake" in lowered
         or "record" in lowered
         or "wr" in lowered
+        or "player" in lowered
         or _FSS_MODE_RE.search(lowered)
     ):
         return True
@@ -1113,6 +1161,7 @@ def named_player_lookup(messages: List[Dict[str, Any]]) -> List[str]:
 
 
 def retry_reminder_for(messages: List[Dict[str, Any]]) -> str:
+    user_text = latest_user_text(messages)
     players = named_player_lookup(messages)
     if players:
         names = ", ".join(players)
@@ -1121,6 +1170,11 @@ def retry_reminder_for(messages: List[Dict[str, Any]]) -> str:
             "Do not call fss_record for a player skill or WR-count question. "
             "Answer only from that tool result."
         )
+    if looks_like_top_player_query(user_text):
+        limit = top_n_from_query(user_text)
+        return (
+            f"{FSS_STATS_RETRY_REMINDER} Use limit={limit}."
+        )
     return FSS_RETRY_REMINDER
 
 
@@ -1128,6 +1182,71 @@ def player_tools_satisfied(messages: List[Dict[str, Any]], called_tools: List[st
     if not named_player_lookup(messages):
         return True
     return any(name in ("fss_player", "fss_career", "fss_compare") for name in called_tools)
+
+
+def ranking_tools_satisfied(messages: List[Dict[str, Any]], called_tools: List[str]) -> bool:
+    if named_player_lookup(messages):
+        return True
+    if not looks_like_top_player_query(latest_user_text(messages)):
+        return True
+    return "fss_stats" in called_tools
+
+
+def ranking_names_from_tool(text: str) -> List[str]:
+    names = []
+    for match in re.finditer(r"(?m)^\d+\.\s+(.+?)\s+—", text or ""):
+        name = match.group(1).strip()
+        if name and name not in names:
+            names.append(name)
+    return names
+
+
+def looks_like_ungrounded_ranking_reply(reply: str, tool_text: str = "") -> bool:
+    lowered = (reply or "").lower()
+    if "not provided in the current context" in lowered:
+        return True
+    if "were not provided" in lowered and "record" in lowered:
+        return True
+    names = ranking_names_from_tool(tool_text)
+    if names and not any(name.lower() in lowered for name in names[:5]):
+        return True
+    return False
+
+
+def format_rankings_reply(tool_text: str) -> str:
+    body = (tool_text or "").strip()
+    if not body or body.startswith("fss_stats error:"):
+        return FSS_UNVERIFIED_REPLY
+    lines = [line for line in body.splitlines() if line.strip()]
+    return _clean_reply("Live FastSnakeStats ranking:\n" + "\n".join(lines[:24]))
+
+
+def _inject_fss_stats(working: List[Dict[str, Any]], limit: int) -> str:
+    args = {"kind": "rankings", "limit": limit}
+    print(f"[llm] FSS ranking guardrail: calling fss_stats({args})")
+    result = _run_tool("fss_stats", args)
+    working.append(
+        {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+                {
+                    "id": "guard_fss_stats",
+                    "type": "function",
+                    "function": {"name": "fss_stats", "arguments": json.dumps(args)},
+                }
+            ],
+        }
+    )
+    working.append(
+        {
+            "role": "tool",
+            "tool_call_id": "guard_fss_stats",
+            "name": "fss_stats",
+            "content": _fss_payload(result)[:TOOL_RESULT_CHARS],
+        }
+    )
+    return result
 
 
 def _safe_unverified_reply(reply: str) -> str:
@@ -1244,6 +1363,7 @@ def _generate(messages: List[Dict[str, Any]], status_notify) -> str:
         if not calls:
             cleaned = _clean_reply(content)
             if cleaned:
+                ranking_query = looks_like_top_player_query(latest_user_text(messages))
                 if not tool_chunks and needs_fss_tool_retry(messages, cleaned):
                     if not skipped_retry_used:
                         skipped_retry_used = True
@@ -1254,11 +1374,46 @@ def _generate(messages: List[Dict[str, Any]], status_notify) -> str:
                         tool_choice = "required"
                         max_turns += 1
                         continue
+                    if ranking_query:
+                        if working and working[-1].get("role") == "assistant":
+                            working.pop()
+                        result = _inject_fss_stats(working, top_n_from_query(latest_user_text(messages)))
+                        called_tools.append("fss_stats")
+                        tool_chunks.append(result)
+                        _notify(status_notify, "Checking FastSnakeStats...")
+                        max_turns += 1
+                        continue
                     print("[llm] FSS tool-skip guardrail: refusing unverified WR reply")
                     return _safe_unverified_reply(cleaned)
                 if tool_chunks and not player_tools_satisfied(messages, called_tools):
                     print("[llm] FSS player guardrail: refusing answer without fss_player/fss_career")
                     return FSS_UNVERIFIED_REPLY
+                if ranking_query and not ranking_tools_satisfied(messages, called_tools):
+                    if not skipped_retry_used:
+                        skipped_retry_used = True
+                        print("[llm] FSS ranking guardrail: retrying for fss_stats")
+                        if working and working[-1].get("role") == "assistant":
+                            working.pop()
+                        working.append({"role": "user", "content": retry_reminder_for(messages)})
+                        tool_choice = "required"
+                        max_turns += 1
+                        continue
+                    if working and working[-1].get("role") == "assistant":
+                        working.pop()
+                    result = _inject_fss_stats(working, top_n_from_query(latest_user_text(messages)))
+                    called_tools.append("fss_stats")
+                    tool_chunks.append(result)
+                    _notify(status_notify, "Checking FastSnakeStats...")
+                    max_turns += 1
+                    continue
+                if ranking_query and tool_chunks:
+                    stats_text = next(
+                        (chunk for chunk in reversed(tool_chunks) if "FastSnakeStats rankings" in chunk),
+                        tool_chunks[-1],
+                    )
+                    if looks_like_ungrounded_ranking_reply(cleaned, stats_text):
+                        print("[llm] FSS ranking guardrail: replacing ungrounded ranking reply")
+                        return _with_sources(format_rankings_reply(stats_text), tool_chunks)
                 return _with_sources(cleaned, tool_chunks)
             break
         if named_player_lookup(messages) and not any(
@@ -1275,6 +1430,29 @@ def _generate(messages: List[Dict[str, Any]], status_notify) -> str:
                 continue
             print("[llm] FSS player guardrail: refusing wrong-tool player answer")
             return FSS_UNVERIFIED_REPLY
+        if (
+            looks_like_top_player_query(latest_user_text(messages))
+            and not named_player_lookup(messages)
+            and not any(call["name"] == "fss_stats" for call in calls)
+            and "fss_stats" not in called_tools
+        ):
+            if not skipped_retry_used:
+                skipped_retry_used = True
+                print("[llm] FSS ranking guardrail: retrying for fss_stats")
+                if working and working[-1].get("role") == "assistant":
+                    working.pop()
+                working.append({"role": "user", "content": retry_reminder_for(messages)})
+                tool_choice = "required"
+                max_turns += 1
+                continue
+            if working and working[-1].get("role") == "assistant":
+                working.pop()
+            result = _inject_fss_stats(working, top_n_from_query(latest_user_text(messages)))
+            called_tools.append("fss_stats")
+            tool_chunks.append(result)
+            _notify(status_notify, "Checking FastSnakeStats...")
+            max_turns += 1
+            continue
         for call in calls:
             if call["name"] == "web_search":
                 _notify(status_notify, "Searching the web...")
@@ -1300,9 +1478,24 @@ def _generate(messages: List[Dict[str, Any]], status_notify) -> str:
     raw = (message.get("content") or "") if isinstance(message.get("content"), str) else ""
     cleaned = _clean_reply(raw)
     if not tool_chunks and needs_fss_tool_retry(messages, cleaned):
+        if looks_like_top_player_query(latest_user_text(messages)):
+            result = fss_stats(kind="rankings", limit=top_n_from_query(latest_user_text(messages)))
+            return _with_sources(format_rankings_reply(result), [result])
         return _safe_unverified_reply(cleaned)
     if not player_tools_satisfied(messages, called_tools):
         return FSS_UNVERIFIED_REPLY
+    if looks_like_top_player_query(latest_user_text(messages)) and not ranking_tools_satisfied(
+        messages, called_tools
+    ):
+        result = fss_stats(kind="rankings", limit=top_n_from_query(latest_user_text(messages)))
+        return _with_sources(format_rankings_reply(result), [result])
+    if looks_like_top_player_query(latest_user_text(messages)) and tool_chunks:
+        stats_text = next(
+            (chunk for chunk in reversed(tool_chunks) if "FastSnakeStats rankings" in chunk),
+            tool_chunks[-1],
+        )
+        if looks_like_ungrounded_ranking_reply(cleaned, stats_text):
+            return _with_sources(format_rankings_reply(stats_text), tool_chunks)
     return _with_sources(cleaned or "Sorry, I couldn't generate a response right now.", tool_chunks)
 
 

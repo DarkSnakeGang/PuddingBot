@@ -1,4 +1,4 @@
-from typing import Final, Optional, List
+from typing import Any, Final, Optional, List
 import io
 import os
 import traceback
@@ -168,6 +168,76 @@ async def resolve_replied_to_context(message: Message) -> Optional[str]:
     return format_reply_context(_reply_author_name(author), _reply_message_text(resolved))
 
 
+DISCORD_CONTENT_LIMIT = 2000
+DISCORD_CHUNK_LIMIT = 1900
+
+
+def split_discord_content(text: str, limit: int = DISCORD_CHUNK_LIMIT) -> List[str]:
+    """Split a long reply on line/word boundaries so each Discord message stays under the cap."""
+    body = str(text or "")
+    if not body:
+        return []
+    cap = max(40, min(int(limit or DISCORD_CHUNK_LIMIT), DISCORD_CONTENT_LIMIT))
+    if len(body) <= cap:
+        return [body]
+    chunks: List[str] = []
+    remaining = body
+    while remaining:
+        if len(remaining) <= cap:
+            chunks.append(remaining)
+            break
+        cut = remaining.rfind("\n", 0, cap)
+        if cut < cap // 2:
+            cut = remaining.rfind(" ", 0, cap)
+        if cut < cap // 2:
+            cut = cap
+        piece = remaining[:cut].rstrip()
+        if not piece:
+            piece = remaining[:cap]
+            cut = cap
+        chunks.append(piece)
+        remaining = remaining[cut:].lstrip()
+    return [chunk for chunk in chunks if chunk]
+
+
+async def deliver_discord_content(
+    message: Message,
+    target,
+    content: Optional[str] = None,
+    *,
+    reply: bool = True,
+    mention_author: bool = True,
+    **kwargs: Any,
+) -> None:
+    """Send a channel response as a Discord reply, with a deleted-message fallback.
+
+    The first text chunk replies to `message`. Later chunks are plain follow-ups.
+    Private (`?`) deliveries keep using `target.send`.
+    """
+    chunks = split_discord_content(content) if content else [None]
+    first = True
+    sent = None
+    for chunk in chunks:
+        send_kwargs = dict(kwargs)
+        if chunk is not None:
+            send_kwargs["content"] = chunk
+        sent = None
+        if first and reply and hasattr(message, "reply"):
+            try:
+                sent = await message.reply(mention_author=mention_author, **send_kwargs)
+                first = False
+                kwargs = {}
+                continue
+            except (NotFound, Forbidden, HTTPException) as exc:
+                print(f"[discord] reply failed ({type(exc).__name__}); sending without reference")
+            except Exception as exc:
+                print(f"[discord] reply failed ({type(exc).__name__}); sending without reference")
+        sent = await target.send(**send_kwargs)
+        first = False
+        kwargs = {}
+    return sent
+
+
 # Message stuff
 async def send_message(message: Message, user_message: str, user="Nobody") -> None:
     if not user_message:
@@ -185,34 +255,74 @@ async def send_message(message: Message, user_message: str, user="Nobody") -> No
         target = message.author if is_private else message.channel
 
         def status_notify(text: str) -> None:
-            asyncio.run_coroutine_threadsafe(target.send(text), loop)
+            asyncio.run_coroutine_threadsafe(
+                deliver_discord_content(
+                    message,
+                    target,
+                    text,
+                    reply=not is_private,
+                    mention_author=False,
+                ),
+                loop,
+            )
 
         cleaned = wall.parse_pattern_input(user_message) if wall.is_pattern_message(user_message) else ""
         # "pattern" alone (or in a sentence) is chat, not a grid paste
         if len(cleaned) >= wall_stream.MIN_PATTERN_CELLS:
             problem = wall_stream.pattern_input_error(cleaned)
             if problem:
-                await target.send(problem)
+                await deliver_discord_content(
+                    message, target, problem, reply=not is_private, mention_author=True
+                )
                 return
             try:
+                class _PatternReplyTarget:
+                    def __init__(self):
+                        self._replied = False
+
+                    async def send(self, content=None, **kwargs):
+                        if not is_private and not self._replied and hasattr(message, "reply"):
+                            self._replied = True
+                            try:
+                                if content is None:
+                                    return await message.reply(mention_author=True, **kwargs)
+                                return await message.reply(
+                                    content, mention_author=True, **kwargs
+                                )
+                            except (NotFound, Forbidden, HTTPException) as exc:
+                                print(
+                                    f"[discord] reply failed ({type(exc).__name__}); "
+                                    "sending without reference"
+                                )
+                        if content is None:
+                            return await target.send(**kwargs)
+                        return await target.send(content, **kwargs)
+
+                pattern_target = target if is_private else _PatternReplyTarget()
                 await wall_stream.stream_pattern_solve(
                     cleaned,
-                    lambda result: wall_stream.send_pattern_message(target, result),
+                    lambda result: wall_stream.send_pattern_message(pattern_target, result),
                     wall_stream.edit_pattern_message,
                 )
             except wall_stream.SolverBusy:
-                await target.send(wall_stream.BUSY_MESSAGE)
+                await deliver_discord_content(
+                    message, target, wall_stream.BUSY_MESSAGE, reply=not is_private
+                )
             except asyncio.TimeoutError:
-                await target.send(wall_stream.TIMEOUT_MESSAGE)
+                await deliver_discord_content(
+                    message, target, wall_stream.TIMEOUT_MESSAGE, reply=not is_private
+                )
             except Exception:
                 traceback.print_exc()
-                await target.send(wall_stream.FAILED_MESSAGE)
+                await deliver_discord_content(
+                    message, target, wall_stream.FAILED_MESSAGE, reply=not is_private
+                )
             return
 
         # "how many records does X have?" → /player profile embed
         queried_player = parse_how_many_records_player(user_message)
         if queried_player:
-            await _send_player_records_lookup(message, target, queried_player)
+            await _send_player_records_lookup(message, target, queried_player, private=is_private)
             return
 
         # Typing starts only once get_response has decided to call the model.
@@ -248,15 +358,31 @@ async def send_message(message: Message, user_message: str, user="Nobody") -> No
             if isinstance(response, PatternResult):
                 print("[PuddingBot]: " + response.content)
                 if response.png:
-                    await target.send(
+                    await deliver_discord_content(
+                        message,
+                        target,
                         response.content,
+                        reply=not is_private,
+                        mention_author=True,
                         file=File(io.BytesIO(response.png), filename="wallall.png"),
                     )
                 elif response.content:
-                    await target.send(response.content)
+                    await deliver_discord_content(
+                        message,
+                        target,
+                        response.content,
+                        reply=not is_private,
+                        mention_author=True,
+                    )
             elif response:
                 print("[PuddingBot]: " + response)
-                await target.send(response)
+                await deliver_discord_content(
+                    message,
+                    target,
+                    response,
+                    reply=not is_private,
+                    mention_author=True,
+                )
         finally:
             stop_typing.set()
             if typing_future is not None:
@@ -268,14 +394,21 @@ async def send_message(message: Message, user_message: str, user="Nobody") -> No
         traceback.print_exc()
 
 
-async def _send_player_records_lookup(message: Message, target, queried_player: str) -> None:
+async def _send_player_records_lookup(
+    message: Message, target, queried_player: str, private: bool = False
+) -> None:
     """Resolve a natural-language player WR count question to the /player embed."""
     from github_cache_fetcher import github_cache_fetcher
     from cogs.fastsnakestats import ListPaginationView
 
     cog = bot.get_cog("FastSnakeStats")
     if cog is None:
-        await target.send("❌ Player lookup is unavailable right now.")
+        await deliver_discord_content(
+            message,
+            target,
+            "❌ Player lookup is unavailable right now.",
+            reply=not private,
+        )
         return
 
     needle = queried_player.strip()
@@ -294,7 +427,12 @@ async def _send_player_records_lookup(message: Message, target, queried_player: 
         hint = ""
         if matches and matches[0].lower() != resolved.lower():
             hint = f" Did you mean **{matches[0]}**?"
-        await target.send(f"❌ No data found for player: {queried_player}.{hint}")
+        await deliver_discord_content(
+            message,
+            target,
+            f"❌ No data found for player: {queried_player}.{hint}",
+            reply=not private,
+        )
         return
 
     embed = cog.create_player_embed(player_data, page=0)
@@ -306,9 +444,21 @@ async def _send_player_records_lookup(message: Message, target, queried_player: 
             total_pages,
             lambda page: cog.create_player_embed(player_data, page),
         )
-        view.message = await target.send(embed=embed, view=view)
+        if private or not hasattr(message, "reply"):
+            view.message = await target.send(embed=embed, view=view)
+        else:
+            try:
+                view.message = await message.reply(embed=embed, view=view, mention_author=True)
+            except (NotFound, Forbidden, HTTPException):
+                view.message = await target.send(embed=embed, view=view)
     else:
-        await target.send(embed=embed)
+        await deliver_discord_content(
+            message,
+            target,
+            reply=not private,
+            mention_author=True,
+            embed=embed,
+        )
 
 # Startup for the bot
 @bot.event

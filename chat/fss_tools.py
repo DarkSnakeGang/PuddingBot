@@ -20,6 +20,8 @@ FSS_SITE = "https://stats.googlesnakemods.com/"
 PLAYER_HOLD_LIMIT = 8
 RANK_LIMIT_DEFAULT = 10
 RANK_LIMIT_MAX = 15
+RANK_HOLD_PLAYERS = 5
+RANK_HOLD_LIMIT = 2
 COMPARE_HOLD_LIMIT = 6
 UNHELD_LIMIT_DEFAULT = 10
 UNHELD_LIMIT_MAX = 15
@@ -542,8 +544,62 @@ async def _rankings_async(args: Dict[str, Any]) -> str:
     leftover = len(ranked) - min(limit, len(ranked))
     if leftover:
         lines.append(f"... {leftover} more players")
+    hold_lines = await _ranking_hold_lines(
+        [name for name, _count in ranked[: min(limit, RANK_HOLD_PLAYERS)]],
+        snapshot,
+        ce,
+    )
+    if hold_lines:
+        lines.append("Notable current holds:")
+        lines.extend(hold_lines)
     lines.append(f"Source: {FSS_SITE}")
     return _trim("\n".join(lines))
+
+
+async def _ranking_hold_lines(
+    player_names: List[str],
+    snapshot: Optional[str],
+    ce: str,
+) -> List[str]:
+    """Attach a couple of live holds per top player so one fss_stats call can answer notable-run questions."""
+    if not player_names:
+        return []
+    try:
+        if snapshot:
+            world_records = await github_cache_fetcher.fetch_world_records_for_date(snapshot)
+        else:
+            world_records = await github_cache_fetcher.fetch_current_world_records()
+    except Exception as exc:
+        print(f"[fss] ranking holds unavailable: {type(exc).__name__}")
+        return []
+    if not world_records:
+        return []
+
+    cog = _fss_cog()
+    lines: List[str] = []
+    for name in player_names:
+        holds = []
+        needle = name.lower()
+        for key, runs in world_records.items():
+            if not dm.category_allowed_for_ce_display(key, ce):
+                continue
+            for run in runs or []:
+                if not run or dm.get_player_name(run).lower() != needle:
+                    continue
+                holds.append((dm.get_run_date(run) or "", key, run))
+        holds.sort(key=lambda item: item[0], reverse=True)
+        if not holds:
+            continue
+        lines.append(f"{name}:")
+        for _date, key, run in holds[:RANK_HOLD_LIMIT]:
+            lines.append(
+                f"- {dm.format_category_key(key, with_icons=False)} — "
+                f"{_format_score(cog, run, key)} — {dm.get_run_date(run)}"
+            )
+        leftover = len(holds) - min(RANK_HOLD_LIMIT, len(holds))
+        if leftover:
+            lines.append(f"- ... {leftover} more holds")
+    return lines
 
 
 async def _leaderboard_async(args: Dict[str, Any]) -> str:
