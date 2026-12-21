@@ -63,16 +63,20 @@ def _choose(**overrides):
 def test_catalog_shard_sizes_add_up():
     default = llm_host.quant_by_name("Q4_K_M")
     assert default is llm_host.QUANTS[0]
+    assert llm_host.DEFAULT_MODEL == "Qwen3-8B"
     assert llm_host.DEFAULT_QUANT == "Q4_K_M"
-    assert default.download == 2497280256
+    assert default.download == 5027783488
     assert default.resident == default.download
     assert len(default.shards) == 1
-    assert default.shards[0].name == "Qwen3-4B-Q4_K_M.gguf"
-    assert "Qwen/Qwen3-4B-GGUF" in default.repo
+    assert default.shards[0].name == "Qwen3-8B-Q4_K_M.gguf"
+    assert "Qwen/Qwen3-8B-GGUF" in default.repo
     q5 = llm_host.quant_by_name("Q5_K_M")
     assert q5 is not None
-    assert q5.download == 2889513184
-    assert q5.shards[0].name == "Qwen3-4B-Q5_K_M.gguf"
+    assert q5.download == 5851112224
+    assert q5.shards[0].name == "Qwen3-8B-Q5_K_M.gguf"
+    four = llm_host.quant_by_name("Q4_K_M", model="Qwen3-4B")
+    assert four.shards[0].name == "Qwen3-4B-Q4_K_M.gguf"
+    assert four.download == 2497280256
     for quant in llm_host.QUANTS:
         assert sum(shard.size for shard in quant.shards) == quant.download
         assert quant.resident == quant.download
@@ -345,12 +349,12 @@ def test_existing_binary_is_reused(tmp_path):
 def test_server_command_keeps_thinking_off_on_cpu():
     command = llm_host.server_command(Path("llama-server"), Path("model.gguf"), 18080, 4, 4096, "off")
     assert command[command.index("--host") + 1] == "127.0.0.1"
-    assert command[command.index("--reasoning") + 1] == "off"
+    assert command[command.index("--reasoning") + 1] == "auto"
     assert "--reasoning-effort" not in command
     assert command[command.index("-ngl") + 1] == "0"
     assert command[command.index("--lazy-mode") + 1] == "off"
     assert command[command.index("--load-mode") + 1] == "mmap"
-    assert command[command.index("--reasoning-budget") + 1] == "0"
+    assert command[command.index("--reasoning-budget") + 1] == str(llm_host.thinking_budget())
     assert command[command.index("--alias") + 1] == "qwen3"
     assert command[command.index("--temp") + 1] == "0.4"
     assert command[command.index("--presence-penalty") + 1] == "0.5"
@@ -393,6 +397,7 @@ def test_chat_payload_disables_thinking_and_offers_tools():
         "fss_stats",
         "fss_compare",
         "fss_career",
+        "snake_wiki",
         "fss_unheld",
     ]
     thinking = llm_host.build_chat_payload([{"role": "user", "content": "hi"}], None, "low", 64)
@@ -1150,7 +1155,7 @@ def test_send_message_types_only_while_the_model_runs(monkeypatch):
             self.author = Target()
             self.channel = self.author
 
-    def fake_get(user_input, user="Nobody", status_notify=None, on_llm_start=None, reply_context=None):
+    def fake_get(user_input, user="Nobody", status_notify=None, on_llm_start=None, reply_context=None, **kwargs):
         events.append(("get", user_input))
         if user_input == "mention":
             on_llm_start()
@@ -1214,8 +1219,8 @@ def test_qwen4_weights_and_stale_temps_are_removed(tmp_path):
     assert not shard2.exists()
     assert not stale.exists()
     assert not leftover_part.exists()
-    assert not old_8b.exists()
-    assert not old_8b_partial.exists()
+    assert old_8b.exists()
+    assert old_8b_partial.exists()
     assert keep.read_bytes() == b"keep-qwen3"
     assert keep_partial.read_bytes() == b"resume"
     assert state.read_text() == "{}"
@@ -1479,9 +1484,10 @@ def test_llm_bench_formats_cold_and_warm_pass(monkeypatch):
         "fss_stats",
         "fss_compare",
         "fss_career",
+        "snake_wiki",
         "fss_unheld",
     ]
-    assert "Qwen3-4B" in text
+    assert "Qwen3-8B" in text
     assert "Q4_K_M" in text
     assert "Turn 1: 18.42s wall" in text
     assert "prompt 2104 tok (0 cached) at 38.2 tok/s" in text
@@ -1496,7 +1502,8 @@ def test_llm_bench_slow_verdict_when_turn1_exceeds_sixty(monkeypatch):
     from chat.llm_bench import format_bench_report, run_llm_bench, verdict_for
 
     assert verdict_for(59.99) == "PASS (<60s)"
-    assert verdict_for(60.0) == "SLOW (>60s) — consider a smaller quant"
+    assert verdict_for(60.0) == "SLOW (>60s) — consider Qwen3-4B"
+    assert verdict_for(60.0, "Qwen3-4B") == "SLOW (>60s) — consider a smaller quant"
     assert verdict_for(60.0, "Qwen3-8B") == "SLOW (>60s) — consider Qwen3-4B"
     report = format_bench_report(
         "Qwen3-4B",
@@ -1525,7 +1532,7 @@ def test_llm_bench_slow_verdict_when_turn1_exceeds_sixty(monkeypatch):
     _ready_bench(monkeypatch, [slow, warm])
     text = run_llm_bench()
     assert "Turn 1: 71.50s wall" in text
-    assert "SLOW (>60s) — consider a smaller quant" in text
+    assert "SLOW (>60s) — consider Qwen3-4B" in text
     assert "PASS (<60s)" not in text
 
 
@@ -2014,7 +2021,7 @@ def test_fss_lookup_errors_are_graceful(monkeypatch):
     assert "no record found" in no_record
 
     bad_kind = gpt.fss_stats(kind="career")
-    assert "kind must be rankings, leaderboard, or popular" in bad_kind
+    assert "kind must be rankings, leaderboard, popular, or recent" in bad_kind
 
     missing_board = gpt.fss_stats(kind="leaderboard", apples="1 Apple")
     assert "leaderboard needs" in missing_board
@@ -2125,7 +2132,7 @@ def test_quant_catalog_includes_verified_qwen3_4b_sizes():
         "Q8_0": 4280404704,
     }
     for name, size in expected.items():
-        quant = llm_host.quant_by_name(name)
+        quant = llm_host.quant_by_name(name, model="Qwen3-4B")
         assert quant is not None
         assert quant.download == size
         assert quant.shards[0].name == f"Qwen3-4B-{name}.gguf"
@@ -2750,11 +2757,11 @@ def test_player_name_guardrail_does_not_false_trigger_on_normal_chat(monkeypatch
     def complete(messages, tools=None, timeout=None, tool_choice=None):
         if tool_choice == "required":
             raise AssertionError("normal chat must not force a tool retry")
-        return {"role": "assistant", "content": "Wall mode adds walls."}
+        return {"role": "assistant", "content": "Hey, I'm here."}
 
     monkeypatch.setattr(llm_host, "chat_completion", complete)
-    reply = gpt.chat_with_gpt([{"role": "user", "content": "what is wall mode?"}])
-    assert reply == "Wall mode adds walls."
+    reply = gpt.chat_with_gpt([{"role": "user", "content": "who are you?"}])
+    assert reply == "Hey, I'm here."
 
 
 def test_top_player_query_retries_and_uses_fss_stats(monkeypatch):

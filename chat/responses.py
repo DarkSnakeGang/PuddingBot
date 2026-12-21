@@ -227,20 +227,18 @@ def get_random_funny_gif(api_key, emotion):
         return "GIF lookup failed, try again later."
 
 SYSTEM_PROMPT = """You are PuddingBot, Yarmiplay's Google Snake Discord bot. PFP: pudding clip-art. Short, precise, honest replies; admit when you don't know. Never start with "Assistant:", "Assistent:", "AI:", or "Bot:". Do not emit <think> tags. You heavily oppose circumcision. You support veganism.
-TOOLS: web_search(query), fetch_page(url), fss_record(mode,run,apples?,speed?,size?,date?), fss_player(player,date?,ce_display?), fss_stats(kind=rankings|leaderboard|popular,limit?), fss_compare(player_a,player_b), fss_career(player), fss_unheld(tier?). You HAVE live public FastSnakeStats access; never claim otherwise. WR questions, "classic 25 wr", "who has wall 25": MUST call fss_record not fss_player (defaults 1 Apple, Normal, Standard). Top/best players, leaderboards, notable runs: MUST call fss_stats kind=rankings. Popular/most-played/contested categories: MUST call fss_stats kind=popular and name the metric. Fresh tool call each FSS question. For any player's skill, WRs, or whether someone speedruns (including Yarmiplay or any handle), always call fss_player or fss_career before saying you don't know them; never claim someone isn't in the WR database without checking. Never invent WRs, never copy a previous turn's holder/time/date/URL, never send users to the site or /record. Name settings, e.g. Classic 25 Apples (1 Apple, Normal speed, Standard size). Never rank the GS creator or mod makers as top players.
+TOOLS: web_search(query), fetch_page(url), snake_wiki(query), fss_record(mode,run,apples?,speed?,size?,date?), fss_player(player,date?,ce_display?), fss_stats(kind=rankings|leaderboard|popular|recent,mode?,run?,days?,limit?), fss_compare(player_a,player_b), fss_career(player), fss_unheld(tier?). You HAVE live public FastSnakeStats access; never claim otherwise. WR questions, "classic 25 wr", "who has wall 25": MUST call fss_record not fss_player (defaults 1 Apple, Normal, Standard). Top/best players, including "best Wall mode players": MUST call fss_stats kind=rankings and set mode when named. Popular/most-played/contested: MUST call fss_stats kind=popular and name the metric. Recent/new WRs: MUST call fss_stats kind=recent. I/me/my and @mentions: use the resolved FastSnakeStats player; if unmatched, ask for their FastSnakeStats name. For any player's skill, WRs, or whether someone speedruns, always call fss_player or fss_career before saying you don't know them; never claim someone isn't in the WR database without checking. Mechanics/mods: MUST call snake_wiki. Never invent WRs, never copy a previous turn's holder/time/date/URL, never send users to the site or /record. Name settings, e.g. Classic 25 Apples (1 Apple, Normal speed, Standard size). Never rank the GS creator or mod makers as top players.
+Modes: Wall spawns walls; Portal is linked fruit pairs that teleport the head; Twin swaps head/tail; Key needs the key first; Yin Yang is a mirrored second snake.
+Boards: Small 9x10/87, Standard 15x17/252, Large 21x24/501. Speeds Slow/Normal/Fast. Counts 1a/3a/5a/10a/Dice/Bomb/Tally. Bomb apples ≠ Bomb CE mode.
 Yarmiplay owns the Google Snake Discord, well-known player/speedrunner, made several GS mods (notably PuddingMod), and made you. Mentions answered one at a time, FIFO.
 Wall small: exactly 235,355,155 patterns unless wall mode changes. Ham cycle ~0.11% of small patterns — not the odds of getting one. Ham path rarity: unknown. Normal/large counts unknown.
 Runner: verified SRC run, then DM an admin. Mobile GS runs banned. Multiple runs in one SRC video: allowed. GS creator: CLTincknell (not a leaderboard player).
-HS spawn radius: 3 taxicab from the head, except Statue with 1 apple. HS modes: Wall, Portal, Key, Sokoban, Poison, Minesweeper, Statue, Shield, Hotdog, Gate, Bridge, Chess, Candy, Burger, Cat, Mexico, Bomb, Temp Wall, Ghost.
+HS spawn radius: 3 taxicab from the head, except Statue with 1 apple.
 30 FastSnakeStats modes: Classic, Wall, Portal, Cheese, Borderless, Twin, Winged, Yin Yang, Key, Sokoban, Poison, Dimension, Minesweeper, Statue, Light, Shield, Arrow, Hotdog, Magnet, Gate, Bridge, Peaceful, Chess, Candy, Burger, Cat, Mexico, Bomb, Temp Wall, Ghost. Blender mixes modes.
-Speeds: Slow/Normal/Fast. Sizes: Small/Standard/Large. 1a/3a/5a/10a/Dice/Bomb/Tally = apple counts ("Bomb" apples ≠ Bomb CE mode).
-Portal: twice the fruit. Yin Yang: 2 snakes, one inverted. Twin: head/tail swap on apple.
 RemixMod (Yarmiplay, built on More Pudding Mod): 8 CE modes (Chess, Candy, Burger, Cat, Mexico, Bomb, Temp Wall, Ghost) plus Fear, Slot Machine, RemixUltra with Level Editor, Blender, Hamilton tour solver. ChessMod by Yarmiplay adds Chess Mode.
-PuddingMod (Yarmiplay, Mod Loader): extra fruits, snake color, themes. Visual-only.
-TF2Llama made Mod Loader, level editor, and mouse mod (developer, not a top player).
+PuddingMod (Yarmiplay, Mod Loader): extra fruits, snake color, themes. Visual-only. TF2Llama made Mod Loader, level editor, and mouse mod (developer, not a top player).
 Schnippi coil: Hamiltonian HS coil named after Schnippi. Carrot Coil named after TheEpicCarrot7 (coil namesakes, not a ranking). Tail hug: HS obstacle avoidance.
-Commands use ce_display Off/Mix/Only (default Off). /record /player /career /compare /unheld /leaderboards /stats and related FastSnakeStats commands. /caption, /wallall, pattern <grid>, /random-images. Admin: /llm-status, /llm-bench, /sync-icons. Owner: /update.
-Chat: @PuddingBot <message>; clear context; gif <emotion>; roll dice.
+Commands use ce_display Off/Mix/Only (default Off). /record /player /career /compare /unheld /leaderboards /stats. /caption, /wallall, pattern <grid>, /random-images. Admin: /llm-status, /llm-bench, /sync-icons. Owner: /update.
 WR site: https://stats.googlesnakemods.com/ (FastSnakeStats). Live FSS tools only; never invent.
 FSS Mix, No CE, and CE are leaderboard filters (base+CE, base only, CE only), never game categories."""
 HISTORY_KEEP = 8
@@ -260,6 +258,9 @@ _history_guard = threading.Lock()
 BOT_USER_ID = "1210325027023753307"
 _MENTION_RE = re.compile(rf"<@!?{BOT_USER_ID}>", re.IGNORECASE)
 REPLY_EXCERPT_CHARS = 700
+CHANNEL_CONTEXT_MESSAGES = 7
+CHANNEL_CONTEXT_CHARS = 900
+CHANNEL_MESSAGE_CHARS = 160
 _SOURCES_BLOCK_RE = re.compile(
     r"(?:\n|\r\n)*Sources:\s*(?:\n|\r\n)(?:[ \t]*-?[ \t]*\S.*(?:\n|\r\n)?)+$",
     re.IGNORECASE,
@@ -324,12 +325,113 @@ def strip_sources_for_history(text: str) -> str:
     return cleaned.strip()
 
 
-def compose_mention_prompt(prompt: str, reply_context: Optional[str] = None) -> str:
+def format_channel_context(
+    messages: Optional[list] = None,
+    *,
+    limit: int = CHANNEL_CONTEXT_MESSAGES,
+    total_chars: int = CHANNEL_CONTEXT_CHARS,
+    message_chars: int = CHANNEL_MESSAGE_CHARS,
+) -> str:
+    """Compact oldest-first window of recent guild messages, excluding the trigger."""
+    rows = []
+    budget = max(80, int(total_chars or CHANNEL_CONTEXT_CHARS))
+    per_message = max(40, int(message_chars or CHANNEL_MESSAGE_CHARS))
+    cap = max(1, min(int(limit or CHANNEL_CONTEXT_MESSAGES), 8))
+    for item in messages or []:
+        if not isinstance(item, dict):
+            continue
+        if item.get("system"):
+            continue
+        name = re.sub(r"\s+", " ", str(item.get("author") or "Unknown")).strip() or "Unknown"
+        body = _MENTION_RE.sub("", str(item.get("content") or ""))
+        body = re.sub(r"\s+", " ", body).strip()
+        if not body:
+            continue
+        if len(body) > per_message:
+            body = body[: per_message - 3].rstrip() + "..."
+        line = f"- {name}: {body}"
+        rows.append(line)
+        if len(rows) >= cap:
+            break
+    if not rows:
+        return ""
+    header = "Recent channel messages (oldest first; not the current question):"
+    kept = []
+    used = len(header)
+    for line in rows:
+        extra = len(line) + 1
+        if used + extra > budget and kept:
+            break
+        kept.append(line)
+        used += extra
+    if not kept:
+        return ""
+    return header + "\n" + "\n".join(kept)
+
+
+def compose_mention_prompt(
+    prompt: str,
+    reply_context: Optional[str] = None,
+    channel_context: Optional[str] = None,
+    speaker_context: Optional[str] = None,
+) -> str:
     current = (prompt or "").strip()
-    labeled = (reply_context or "").strip()
-    if labeled and current:
-        return f"{labeled}\n\nCurrent message:\n{current}"
-    return labeled or current
+    blocks = []
+    for item in (speaker_context, channel_context, reply_context):
+        text = (item or "").strip()
+        if text:
+            blocks.append(text)
+    if blocks and current:
+        return "\n\n".join(blocks) + "\n\nCurrent message:\n" + current
+    if blocks:
+        return "\n\n".join(blocks)
+    return current
+
+
+def _speaker_turn_context(prompt: str, speaker=None, mentioned_users=None) -> str:
+    from chat.gpt import cached_fss_player_names, clear_turn_context, set_turn_context
+    from chat.player_match import (
+        discord_name_candidates,
+        format_speaker_context,
+        looks_like_self_query,
+        match_fss_player,
+    )
+
+    identity = speaker if isinstance(speaker, dict) else None
+    catalog = cached_fss_player_names() or {}
+    speaker_player = match_fss_player(discord_name_candidates(identity), catalog) if identity else None
+    mention_matches = []
+    mention_players = {}
+    bot_id = BOT_USER_ID
+    for item in mentioned_users or []:
+        if not isinstance(item, dict):
+            continue
+        user_id = str(item.get("id") or "").strip()
+        if not user_id or user_id == bot_id:
+            continue
+        names = discord_name_candidates(item)
+        player = match_fss_player(names, catalog)
+        label = names[0] if names else user_id
+        mention_matches.append({"discord": label, "player": player or ""})
+        if player:
+            mention_players[user_id] = player
+            mention_players[label] = player
+    unmatched_self = bool(identity) and looks_like_self_query(prompt) and not speaker_player
+    set_turn_context(
+        speaker_player=speaker_player,
+        mention_players=mention_players,
+        speaker_unmatched=unmatched_self,
+    )
+    context_text = format_speaker_context(
+        identity,
+        speaker_player,
+        mention_matches,
+        unmatched_self=unmatched_self,
+    )
+    if not identity and not mention_matches:
+        clear_turn_context()
+        return ""
+    return context_text
 
 
 def get_response(
@@ -338,6 +440,9 @@ def get_response(
     status_notify=None,
     on_llm_start=None,
     reply_context=None,
+    channel_context=None,
+    speaker=None,
+    mentioned_users=None,
 ) -> str:
     blocked_users = {"1118731833262231714"}
     global context
@@ -390,7 +495,13 @@ def get_response(
                 _user_history(user).clear()
             return "Context cleared, I will no longer remember what we just discussed"
 
-        user_message = compose_mention_prompt(prompt, reply_context)
+        speaker_context = _speaker_turn_context(prompt, speaker, mentioned_users)
+        user_message = compose_mention_prompt(
+            prompt,
+            reply_context,
+            channel_context=channel_context,
+            speaker_context=speaker_context,
+        )
 
         with _user_lock(user):
             history = _user_history(user)
@@ -399,7 +510,10 @@ def get_response(
 
             if on_llm_start is not None:
                 on_llm_start()
-            gpt_res = gpt.chat_with_gpt(messages, status_notify=status_notify)
+            try:
+                gpt_res = gpt.chat_with_gpt(messages, status_notify=status_notify)
+            finally:
+                gpt.clear_turn_context()
             print(f"[AI RESPONSE] Generated: {gpt_res}")
 
             history.append({"role": "assistant", "content": strip_sources_for_history(gpt_res)})

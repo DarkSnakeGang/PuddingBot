@@ -10,6 +10,7 @@ import discord
 from discord import Intents, Message, Object, NotFound, Forbidden, HTTPException, File
 from discord.ext import commands
 from chat import (
+    format_channel_context,
     format_reply_context,
     get_response,
     is_allowed_poi_message,
@@ -166,6 +167,61 @@ async def resolve_replied_to_context(message: Message) -> Optional[str]:
         return format_reply_context("", "", unavailable=True)
     author = getattr(resolved, "author", None)
     return format_reply_context(_reply_author_name(author), _reply_message_text(resolved))
+
+
+def _discord_identity(user) -> dict:
+    if user is None:
+        return {}
+    return {
+        "id": str(getattr(user, "id", "") or ""),
+        "name": getattr(user, "name", None),
+        "username": getattr(user, "name", None),
+        "global_name": getattr(user, "global_name", None),
+        "display_name": getattr(user, "display_name", None),
+        "nick": getattr(user, "nick", None),
+    }
+
+
+def _channel_message_payload(prior) -> Optional[dict]:
+    msg_type = getattr(prior, "type", None)
+    default_type = getattr(getattr(discord, "MessageType", None), "default", None)
+    reply_type = getattr(getattr(discord, "MessageType", None), "reply", None)
+    if msg_type is not None and default_type is not None and msg_type not in (default_type, reply_type):
+        return None
+    author = getattr(prior, "author", None)
+    content = _reply_message_text(prior)
+    if not content:
+        return None
+    return {
+        "author": _reply_author_name(author),
+        "content": content,
+        "system": False,
+    }
+
+
+async def resolve_channel_context(message: Message) -> Optional[str]:
+    """Last few guild messages before the trigger, bounded for CPU prompt-eval."""
+    if getattr(message, "guild", None) is None:
+        return None
+    channel = getattr(message, "channel", None)
+    if channel is None or not hasattr(channel, "history"):
+        return None
+    collected = []
+    try:
+        async for prior in channel.history(limit=16, before=message):
+            payload = _channel_message_payload(prior)
+            if payload:
+                collected.append(payload)
+            if len(collected) >= 8:
+                break
+    except (Forbidden, HTTPException):
+        return None
+    except Exception as exc:
+        print(f"[llm] channel history lookup failed: {type(exc).__name__}")
+        return None
+    collected.reverse()
+    text = format_channel_context(collected)
+    return text or None
 
 
 DISCORD_CONTENT_LIMIT = 2000
@@ -343,8 +399,17 @@ async def send_message(message: Message, user_message: str, user="Nobody") -> No
             typing_future = asyncio.run_coroutine_threadsafe(hold_typing(), loop)
 
         reply_context = None
+        channel_context = None
+        speaker = None
+        mentioned_users = None
         if mentions_bot(user_message):
             reply_context = await resolve_replied_to_context(message)
+            channel_context = await resolve_channel_context(message)
+            speaker = _discord_identity(getattr(message, "author", None))
+            mentioned_users = [
+                _discord_identity(user_obj)
+                for user_obj in (getattr(message, "mentions", None) or [])
+            ]
 
         try:
             response = await asyncio.to_thread(
@@ -354,6 +419,9 @@ async def send_message(message: Message, user_message: str, user="Nobody") -> No
                 status_notify,
                 on_llm_start,
                 reply_context,
+                channel_context=channel_context,
+                speaker=speaker,
+                mentioned_users=mentioned_users,
             )
             if isinstance(response, PatternResult):
                 print("[PuddingBot]: " + response.content)

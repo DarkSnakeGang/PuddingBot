@@ -19,7 +19,7 @@ FSS_TIMEOUT = 45
 FSS_SITE = "https://stats.googlesnakemods.com/"
 PLAYER_HOLD_LIMIT = 8
 RANK_LIMIT_DEFAULT = 10
-RANK_LIMIT_MAX = 15
+RANK_LIMIT_MAX = 25
 RANK_HOLD_PLAYERS = 5
 RANK_HOLD_LIMIT = 2
 COMPARE_HOLD_LIMIT = 6
@@ -28,6 +28,21 @@ UNHELD_LIMIT_MAX = 15
 UNHELD_TIERS = ("Warmup", "Easy", "Medium", "Hard", "Mythic", "Lottery", "Inhuman")
 POPULAR_LIMIT_DEFAULT = 8
 POPULAR_LIMIT_MAX = 15
+RECENT_LIMIT_DEFAULT = 10
+RECENT_LIMIT_MAX = 20
+RECENT_DAYS_DEFAULT = 7
+RECENT_DAYS_MAX = 90
+RECENT_KINDS = frozenset(
+    {
+        "recent",
+        "recent-wrs",
+        "recentwrs",
+        "new",
+        "new-wrs",
+        "latest",
+        "activity-wrs",
+    }
+)
 POPULAR_KINDS = frozenset(
     {
         "popular",
@@ -564,6 +579,13 @@ async def _rankings_async(args: Dict[str, Any]) -> str:
         [name for name, _count in ranked[: min(limit, RANK_HOLD_PLAYERS)]],
         snapshot,
         ce,
+        filters={
+            "apples": apples,
+            "speed": speed,
+            "size": size,
+            "mode": mode,
+            "run": run,
+        },
     )
     if hold_lines:
         lines.append("Notable current holds:")
@@ -576,10 +598,12 @@ async def _ranking_hold_lines(
     player_names: List[str],
     snapshot: Optional[str],
     ce: str,
+    filters: Optional[Dict[str, Optional[str]]] = None,
 ) -> List[str]:
     """Attach a couple of live holds per top player so one fss_stats call can answer notable-run questions."""
     if not player_names:
         return []
+    filters = filters or {}
     try:
         if snapshot:
             world_records = await github_cache_fetcher.fetch_world_records_for_date(snapshot)
@@ -597,7 +621,7 @@ async def _ranking_hold_lines(
         holds = []
         needle = name.lower()
         for key, runs in world_records.items():
-            if not dm.category_allowed_for_ce_display(key, ce):
+            if not _category_matches_board_filters(key, filters, ce):
                 continue
             for run in runs or []:
                 if not run or dm.get_player_name(run).lower() != needle:
@@ -930,15 +954,158 @@ async def _popular_async(args: Dict[str, Any]) -> str:
     return _trim("\n".join(lines))
 
 
+def _recent_days(value: Any) -> int:
+    try:
+        days = int(value)
+    except (TypeError, ValueError):
+        return RECENT_DAYS_DEFAULT
+    return max(1, min(days, RECENT_DAYS_MAX))
+
+
+def _recent_limit(value: Any) -> int:
+    try:
+        limit = int(value)
+    except (TypeError, ValueError):
+        return RECENT_LIMIT_DEFAULT
+    return max(1, min(limit, RECENT_LIMIT_MAX))
+
+
+def _best_run(runs: Any) -> Optional[Dict[str, Any]]:
+    if not runs:
+        return None
+    first = runs[0]
+    return first if isinstance(first, dict) else None
+
+
+async def _recent_async(args: Dict[str, Any]) -> str:
+    """Recently set or broken WRs by comparing current records with an earlier snapshot."""
+    filters, filter_error = _board_filters(args)
+    if filter_error:
+        return f"fss_stats error: {filter_error}"
+
+    available = await github_cache_fetcher.get_available_dates()
+    if not available or len(available) < 2:
+        return "fss_stats error: recent WR history unavailable"
+
+    days = _recent_days(args.get("days"))
+    current_date = available[-1]
+    from datetime import date, timedelta
+
+    target = (date.fromisoformat(current_date) - timedelta(days=days)).isoformat()
+    earlier = [day for day in available if day <= target]
+    previous_date = earlier[-1] if earlier else available[0]
+
+    current_records = await github_cache_fetcher.fetch_world_records_for_date(current_date)
+    previous_records = await github_cache_fetcher.fetch_world_records_for_date(previous_date)
+    if not current_records:
+        return "fss_stats error: current world records unavailable"
+
+    ce = _normalize_fss_ce(args.get("ce_display"))
+    cog = _fss_cog()
+    events: List[Dict[str, Any]] = []
+    all_keys = set(current_records)
+    if previous_records:
+        all_keys.update(previous_records)
+
+    for settings_key in all_keys:
+        if not _category_matches_board_filters(settings_key, filters, ce):
+            continue
+        current_best = _best_run(current_records.get(settings_key))
+        previous_best = _best_run((previous_records or {}).get(settings_key))
+        if current_best and not previous_best:
+            events.append(
+                {
+                    "kind": "new",
+                    "settings": settings_key,
+                    "player": dm.get_player_name(current_best),
+                    "score": _format_score(cog, current_best, settings_key),
+                    "date": dm.get_run_date(current_best) or current_date,
+                    "previous_player": "",
+                    "previous_score": "",
+                }
+            )
+            continue
+        if not current_best or not previous_best:
+            continue
+        current_player = dm.get_player_name(current_best)
+        previous_player = dm.get_player_name(previous_best)
+        current_score = _format_score(cog, current_best, settings_key)
+        previous_score = _format_score(cog, previous_best, settings_key)
+        current_run_date = dm.get_run_date(current_best) or current_date
+        if current_player != previous_player:
+            events.append(
+                {
+                    "kind": "broken",
+                    "settings": settings_key,
+                    "player": current_player,
+                    "score": current_score,
+                    "date": current_run_date,
+                    "previous_player": previous_player,
+                    "previous_score": previous_score,
+                }
+            )
+        elif current_score != previous_score:
+            events.append(
+                {
+                    "kind": "improved",
+                    "settings": settings_key,
+                    "player": current_player,
+                    "score": current_score,
+                    "date": current_run_date,
+                    "previous_player": previous_player,
+                    "previous_score": previous_score,
+                }
+            )
+
+    events.sort(key=lambda item: (item.get("date") or "", item.get("settings") or ""), reverse=True)
+    limit = _recent_limit(args.get("limit"))
+    lines = [
+        (
+            f"FastSnakeStats recent WRs ({previous_date} → {current_date}, "
+            f"last {days} days, filter: {_ce_scope_label(ce)})"
+        ),
+        f"Changes: {len(events)}",
+    ]
+    filter_bits = [value for value in filters.values() if value]
+    if filter_bits:
+        lines.append("Board filters: " + ", ".join(filter_bits))
+    shown = events[:limit]
+    if not shown:
+        lines.append("No new or broken WRs in this window.")
+    for index, item in enumerate(shown, 1):
+        label = dm.format_category_key(item["settings"], with_icons=False)
+        if item["kind"] == "new":
+            lines.append(
+                f"{index}. NEW {label} — {item['player']} {item['score']} — {item['date']}"
+            )
+        elif item["kind"] == "broken":
+            lines.append(
+                f"{index}. BROKEN {label} — {item['player']} {item['score']} — {item['date']} "
+                f"(was {item['previous_player']} {item['previous_score']})"
+            )
+        else:
+            lines.append(
+                f"{index}. IMPROVED {label} — {item['player']} {item['score']} — {item['date']} "
+                f"(was {item['previous_score']})"
+            )
+    leftover = len(events) - len(shown)
+    if leftover:
+        lines.append(f"... {leftover} more changes")
+    lines.append(f"Source: {FSS_SITE}")
+    return _trim("\n".join(lines), limit=3200)
+
+
 async def _stats_async(args: Dict[str, Any]) -> str:
     kind = str(args.get("kind") or "rankings").strip().lower()
     if kind in ("leaderboard", "leaderboards", "lb", "table"):
         return await _leaderboard_async(args)
     if kind in POPULAR_KINDS:
         return await _popular_async(args)
+    if kind in RECENT_KINDS:
+        return await _recent_async(args)
     if kind in ("rankings", "ranking", "stats", "overall", ""):
         return await _rankings_async(args)
-    return "fss_stats error: kind must be rankings, leaderboard, or popular"
+    return "fss_stats error: kind must be rankings, leaderboard, popular, or recent"
 
 
 def fss_player(player: str, date: Optional[str] = None, ce_display: Optional[str] = None) -> str:
@@ -965,7 +1132,7 @@ def fss_record(
 def fss_stats(**kwargs: Any) -> str:
     try:
         kind = str(kwargs.get("kind") or "rankings").strip().lower()
-        timeout = ACTIVITY_TIMEOUT if kind in POPULAR_KINDS else FSS_TIMEOUT
+        timeout = ACTIVITY_TIMEOUT if kind in POPULAR_KINDS or kind in RECENT_KINDS else FSS_TIMEOUT
         return _run_coro(_stats_async(kwargs), timeout=timeout)
     except Exception as exc:
         return f"fss_stats error: {type(exc).__name__}"

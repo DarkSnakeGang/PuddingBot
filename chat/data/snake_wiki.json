@@ -1,0 +1,248 @@
+{
+  "source": "https://google-snake.fandom.com",
+  "api": "https://google-snake.fandom.com/api.php",
+  "updated": "2026-12-21",
+  "license": "CC-BY-SA; compact summaries of Google Snake Fandom wiki articles plus DarkSnakeGang mod docs",
+  "articles": [
+    {
+      "title": "Classic Mode",
+      "aliases": ["classic", "trophy mode"],
+      "url": "https://google-snake.fandom.com/wiki/Classic_Mode",
+      "text": "Classic is the original Google Snake mode. One fruit is on the board at a time unless Fruit Count is raised. Eating a fruit grows the snake by one square and spawns a new fruit on an empty tile. All-apples wins are 87 on Small, 252 on Standard, and 501 on Large."
+    },
+    {
+      "title": "Wall Mode",
+      "aliases": ["wall", "walls"],
+      "url": "https://google-snake.fandom.com/wiki/Wall_Mode",
+      "text": "Wall Mode spawns a 1x1 wall on every odd fruit eaten, starting with the first fruit. Hitting a wall kills the snake. Walls cannot spawn within taxicab 3 of the head, on occupied tiles, or directly beside another wall that is not the border. Small board has exactly 235,355,155 unique wall patterns."
+    },
+    {
+      "title": "Portal Mode",
+      "aliases": ["portal", "portals"],
+      "url": "https://google-snake.fandom.com/wiki/Portal_Mode",
+      "text": "Portal Mode places two linked fruits for each fruit that would normally spawn. Eating one fruit teleports the head out of the other fruit. The player can change direction, including a 180, while eating. After eating, two new fruits appear unless Dice count is used. Fruit spawn radius is taxicab 3. Portal is a teleport pair, not merely extra fruit sitting on the board."
+    },
+    {
+      "title": "Cheese Mode",
+      "aliases": ["cheese"],
+      "url": "https://google-snake.fandom.com/wiki/Cheese_Mode",
+      "text": "Cheese Mode leaves every other snake segment empty, so the snake can pass through itself. Each fruit grows the snake by two segments: one filled and one hole. Fruit can spawn only if at least two surrounding squares are empty."
+    },
+    {
+      "title": "Borderless Mode",
+      "aliases": ["borderless", "infinity"],
+      "url": "https://google-snake.fandom.com/wiki/Borderless_Mode",
+      "text": "Borderless removes the outer wall and wraps the board. The camera follows the snake. Colliding with the snake body still kills. Otherwise it plays like Classic."
+    },
+    {
+      "title": "Twin Mode",
+      "aliases": ["twin"],
+      "url": "https://google-snake.fandom.com/wiki/Twin_Mode",
+      "text": "Twin Mode swaps head and tail after each fruit. The new head faces the direction the old tail was facing. There is a one-tile buffer after the swap."
+    },
+    {
+      "title": "Winged Mode",
+      "aliases": ["winged", "bounce"],
+      "url": "https://google-snake.fandom.com/wiki/Winged_Mode",
+      "text": "Winged Mode makes fruit bounce around the board off walls, the snake, other fruit, and obstacles. Snake speed also changes fruit speed. Source name: BOUNCE."
+    },
+    {
+      "title": "Yin Yang Mode",
+      "aliases": ["yin yang", "yinyang", "yy", "mirror"],
+      "url": "https://google-snake.fandom.com/wiki/Yin_Yang_Mode",
+      "text": "Yin Yang Mode adds a second snake that mirrors every move. The clone is the opposite color. Hitting a wall, yourself, or the clone kills. Source name: MIRROR."
+    },
+    {
+      "title": "Key Mode",
+      "aliases": ["key", "keys"],
+      "url": "https://google-snake.fandom.com/wiki/Key_Mode",
+      "text": "Key Mode requires eating a gold key to unlock fruit. Dark green keyhole tiles act as walls until the matching key is eaten. Key blocks cannot spawn one tile from a corner. 3a/5a/Dice can softlock if keyholes seal keys in a corner."
+    },
+    {
+      "title": "Sokoban Mode",
+      "aliases": ["sokoban", "box", "crate"],
+      "url": "https://google-snake.fandom.com/wiki/Sokoban_Mode",
+      "text": "Sokoban hides fruit in crates. Push a crate onto a bullseye goal tile to open it. Crate and goal counts match Fruit Count. Pushing two crates together and hitting them kills. Pushing a crate into a wall relocates it."
+    },
+    {
+      "title": "Poison Mode",
+      "aliases": ["poison", "gray fruit", "grey fruit"],
+      "url": "https://google-snake.fandom.com/wiki/Poison_Mode",
+      "text": "Poison Mode has a normal fruit and a gray poison fruit. Eating poison does not score; the snake turns randomly and avoids fruit, itself, and borders. Poison duration is max(8, floor(length * 2 / 3)) ticks. Gray fruit uses taxicab-3 spawn radius."
+    },
+    {
+      "title": "Dimension Mode",
+      "aliases": ["dimension"],
+      "url": "https://google-snake.fandom.com/wiki/Dimension_Mode",
+      "text": "Dimension Mode splits fruit and body across two dimensions. Eating fruit swaps which dimension is solid. Body left in the other dimension becomes transparent and later returns to the current dimension if no fruit is eaten."
+    },
+    {
+      "title": "Minesweeper Mode",
+      "aliases": ["minesweeper", "mines", "flags"],
+      "url": "https://google-snake.fandom.com/wiki/Minesweeper_Mode",
+      "text": "Minesweeper spawns a flag after each fruit. Entering the flag radius starts a 4-tick fuse; remaining inside on the 4th tick kills. The flag tile itself kills immediately. Flags use spawn radius. Tail hug is the usual safe strategy."
+    },
+    {
+      "title": "Statue Mode",
+      "aliases": ["statue", "stone"],
+      "url": "https://google-snake.fandom.com/wiki/Statue_Mode",
+      "text": "Statue Mode turns the snake body into stone after each fruit. The snake must leave the filled statue; leftover stone acts as a wall until it cracks and breaks. Fruit spawn prefers the accessible region when more than 25% of open tiles are reachable, and fruit cannot spawn in dead-end 1-wide corridors."
+    },
+    {
+      "title": "Light Mode",
+      "aliases": ["light"],
+      "url": "https://google-snake.fandom.com/wiki/Light_Mode",
+      "text": "Light Mode darkens most of the board. A small light radius stays around the head, grows after eating, then shrinks. Newly spawned fruit glow briefly, then fade."
+    },
+    {
+      "title": "Shield Mode",
+      "aliases": ["shield", "shields"],
+      "url": "https://google-snake.fandom.com/wiki/Shield_Mode",
+      "text": "Shield Mode surrounds fruit with 1 to 3 shields. Borders or the snake body can count as shields. Adjacent fruit can share a shield. Fruit uses spawn radius."
+    },
+    {
+      "title": "Arrow Mode",
+      "aliases": ["arrow", "arrows"],
+      "url": "https://google-snake.fandom.com/wiki/Arrow_Mode",
+      "text": "Arrow Mode forces the snake to repeat the previous turn on a tile. Riding the arrow eats it. Fruit on the tile clears the arrow. Going against an arrow crashes."
+    },
+    {
+      "title": "Hotdog Mode",
+      "aliases": ["hotdog"],
+      "url": "https://google-snake.fandom.com/wiki/Hotdog_Mode",
+      "text": "Hotdog Mode blocks two immediate turns because walls spawn beside the body, making a hotdog shape. Fruit can occupy the wall tile and allow the turn."
+    },
+    {
+      "title": "Magnet Mode",
+      "aliases": ["magnet"],
+      "url": "https://google-snake.fandom.com/wiki/Magnet_Mode",
+      "text": "Magnet Mode pulls fruit toward the snake head. Fruit stops if blocked by the body or obstacles. Snake speed changes fruit speed."
+    },
+    {
+      "title": "Gate Mode",
+      "aliases": ["gate", "shift", "gates"],
+      "url": "https://google-snake.fandom.com/wiki/Shift_Mode",
+      "text": "Gate Mode, wiki page Shift Mode, spawns a 2-tile dotted gate on every odd fruit. Crossing a gate shifts the snake to the opposite side of the line. Gate All is luck-heavy; some gate layouts cannot fill the board."
+    },
+    {
+      "title": "Bridge Mode",
+      "aliases": ["bridge"],
+      "url": "https://google-snake.fandom.com/wiki/Bridge_Mode",
+      "text": "Bridge Mode spawns a 1x1 dotted box on every odd fruit. Entering the box exits from the opposite side."
+    },
+    {
+      "title": "Peaceful Mode",
+      "aliases": ["peaceful", "pacifist"],
+      "url": "https://google-snake.fandom.com/wiki/Peaceful_Mode",
+      "text": "Peaceful Mode cannot die. Hitting the border wraps to the other side. The run ends when the board is filled: 87 Small, 252 Standard, 501 Large."
+    },
+    {
+      "title": "Blender Mode",
+      "aliases": ["blender", "fusion", "combo"],
+      "url": "https://google-snake.fandom.com/wiki/Blender_Mode",
+      "text": "Blender, also called Fusion, mixes two or more modes. Open it from the blender icon at the end of the mode row, then use the gear to pick modes. Source name: COMBO."
+    },
+    {
+      "title": "Apple Count",
+      "aliases": ["fruit count", "multi", "1a", "3a", "5a", "10a", "dice", "bomb count", "tally"],
+      "url": "https://google-snake.fandom.com/wiki/Apple_Count",
+      "text": "Fruit Count options: 1, 3, 5, 10, Dice, Bomb, Tally. Dice starts with 1 fruit and respawns 1-6 after the last fruit. Bomb starts with 1, then 24 spawn, and eating one spawns another. Tally starts with 5 numbered fruit; only the lowest remaining number can be eaten. Bomb fruit count is not Bomb CE mode."
+    },
+    {
+      "title": "Map Sizes",
+      "aliases": ["small", "standard", "large", "board size"],
+      "url": "https://google-snake.fandom.com/wiki/Map_Sizes",
+      "text": "Small is 9x10 with max score 87. Standard is 15x17 with max score 252. Large is 21x24 with max score 501."
+    },
+    {
+      "title": "Speeds",
+      "aliases": ["slow", "normal speed", "fast"],
+      "url": "https://google-snake.fandom.com/wiki/Speeds",
+      "text": "Official speeds are Slow, Normal, and Fast."
+    },
+    {
+      "title": "Spawn Radius",
+      "aliases": ["spawn radius", "taxicab"],
+      "url": "https://google-snake.fandom.com/wiki/Spawn_Radius",
+      "text": "High-score modes keep dangerous objects taxicab 3 from the head. This applies to Portal fruit, Sokoban boxes, poison fruit, key blocks, walls, minesweeper flags, and Shield fruit. Statue with 1 apple is the exception noted by the community for HS spawn radius."
+    },
+    {
+      "title": "Schnippi Coil",
+      "aliases": ["schnippi", "schnippi coil"],
+      "url": "https://google-snake.fandom.com/wiki/Schnippi_Coil",
+      "text": "Schnippi coil is a Hamiltonian high-score coil named after Schnippi. It uses tight U-coils so obstacles are less likely to trap the snake, while staying reasonably fast. Used on Key, Poison, and Portal."
+    },
+    {
+      "title": "Carrot Coil",
+      "aliases": ["carrot coil", "carrot"],
+      "url": "https://google-snake.fandom.com/wiki/Carrot_Coil",
+      "text": "Carrot Coil goes up and down across half the board, using the edges to turn, then continues on the other half. TheEpicCarrot7 used it for the first Portal All Apples in March 2021."
+    },
+    {
+      "title": "Tail Hug",
+      "aliases": ["tail hug", "tailhug"],
+      "url": "https://google-snake.fandom.com/wiki/Tail_Hug",
+      "text": "Tail hug is a slow, safe high-score strategy: unlock the fruit if needed, pass beside it, hug the tail so the tail sits inside spawn radius, then eat. Strong on Key and Shield; useful on Sokoban, Poison, and Minesweeper; hard on Portal; useless on Statue because the tail becomes stone."
+    },
+    {
+      "title": "Pudding Mod",
+      "aliases": ["puddingmod", "pudding mod"],
+      "url": "https://google-snake.fandom.com/wiki/Pudding_Mod",
+      "text": "Pudding Mod by Yarmiplay is visual and quality-of-life only: extra fruit, snake colors, themes, input display, counters, and local/SRC times. It does not change official mode rules. Available through Mod Loader or googlesnakemods.com."
+    },
+    {
+      "title": "More Menu Mod",
+      "aliases": ["more menu", "moremenu", "more pudding"],
+      "url": "https://google-snake.fandom.com/wiki/More_Menu_Mod",
+      "text": "More Menu by Fizhes adds extra fruit counts, speeds, and board sizes. More Pudding Mod combines More Menu with Pudding Mod."
+    },
+    {
+      "title": "Level Editor Mod",
+      "aliases": ["level editor", "leveleditor"],
+      "url": "https://google-snake.fandom.com/wiki/Level_Editor_Mod",
+      "text": "Level Editor by TF2Llama lets players build custom levels, place or remove fruit and obstacles during play, try premade and challenge levels, and attempt a random Hamiltonian cycle for Wall."
+    },
+    {
+      "title": "Mouse Mod",
+      "aliases": ["mouse mod", "mouse mode"],
+      "url": "https://google-snake.fandom.com/wiki/Mouse_Mode",
+      "text": "Mouse Mode, also called Mouse Mod, lets the snake be steered with the cursor. Wiki credits TF2Llama; the current DarkSnakeGang build is free-movement mouse control on Remix. Some modes can crash and show a warning first."
+    },
+    {
+      "title": "Mod Loader",
+      "aliases": ["mod loader", "modloader", "googlesnakemods"],
+      "url": "https://google-snake.fandom.com/wiki/Mod_Loader",
+      "text": "Google Snake Mod Loader is maintained by TF2Llama. Easiest path is googlesnakemods.com, which ships the loader and featured mods such as More Menu, Level Editor, Mouse Mode, Pudding Mod, More Pudding, Visibility, and Chess."
+    },
+    {
+      "title": "Chess Mode",
+      "aliases": ["chess", "chess mod"],
+      "url": "https://google-snake.fandom.com/wiki/Chess_Mod",
+      "text": "Chess Mode by Yarmiplay places two opposite-color chess pieces per fruit. Eating a piece picks it up; the snake must then capture an opposite-color piece using that piece's chess move. Touching another piece or fruit while holding a piece kills. Remix Chess does not replace Shield."
+    },
+    {
+      "title": "Candy Mode",
+      "aliases": ["candy", "candy mod"],
+      "url": "https://google-snake.fandom.com/wiki/Candy_Mod",
+      "text": "Candy Mode by Yarmiplay grows the snake by 1 to 6 segments per fruit without extra score, so final scores vary. It sits after Blender on the mode row."
+    },
+    {
+      "title": "Remix CE Modes",
+      "aliases": ["remix", "remixmod", "burger", "cat", "mexico", "bomb mode", "temp wall", "ghost", "ce"],
+      "url": "https://github.com/DarkSnakeGang/GoogleSnakeRemix",
+      "text": "RemixMod adds CE modes Chess, Candy, Burger, Cat, Mexico, Bomb, Temp Wall, and Ghost. Burger fruit ages into poison. Cat banks lives. Mexico is Portal with a north/south split. Bomb CE is a mode, distinct from Bomb fruit count. FastSnakeStats tracks these as CE boards."
+    },
+    {
+      "title": "Dice Mod",
+      "aliases": ["dice mod"],
+      "url": "https://google-snake.fandom.com/wiki/Dice_Mod",
+      "text": "Dice Mod by Yarmiplay prototyped Dice fruit count. Official red Dice (1-6) was added to the game on 13 June 2023. Blue Dice is 1-12 and Green Dice is 4-9 in the mod."
+    },
+    {
+      "title": "Visibility Mod",
+      "aliases": ["visibility", "deletestuff"],
+      "url": "https://google-snake.fandom.com/wiki/Visibility_Mod",
+      "text": "Visibility Mod hides selected game elements. It began as TF2Llama DeleteStuff and was updated by Yarmiplay for Mod Loader. It auto-loads Pudding Mod."
+    }
+  ]
+}

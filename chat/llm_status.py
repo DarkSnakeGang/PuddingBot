@@ -26,7 +26,8 @@ def configured_model() -> Tuple[str, str]:
     quant = os.getenv("LLM_QUANT", "").strip() or llm_host.DEFAULT_QUANT
     if explicit:
         return Path(explicit).name, quant
-    return llm_host.DEFAULT_MODEL, quant
+    model, _explicit = llm_host.requested_model()
+    return model, quant
 
 
 def llama_server_health(timeout: float = 1.5) -> Tuple[bool, str]:
