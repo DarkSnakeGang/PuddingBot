@@ -19,6 +19,7 @@ from chat import (
     parse_how_many_records_player,
     visible_text,
 )
+from chat.responses import BOT_USER_ID
 from chat.gpt import bind_async_loop
 import data_management as dm
 import asyncio
@@ -134,39 +135,104 @@ def _reply_message_text(resolved) -> str:
     return body
 
 
+def _is_deleted_referenced_message(resolved) -> bool:
+    deleted_type = getattr(discord, "DeletedReferencedMessage", None)
+    return bool(deleted_type) and isinstance(resolved, deleted_type)
+
+
+def _is_resolved_discord_message(resolved) -> bool:
+    """True for a real discord.Message, or a unit-test stand-in that looks like one."""
+    if resolved is None or _is_deleted_referenced_message(resolved):
+        return False
+    message_type = getattr(discord, "Message", None)
+    if message_type is not None and isinstance(resolved, message_type):
+        return True
+    return getattr(resolved, "author", None) is not None
+
+
+def authored_by_puddingbot(author) -> bool:
+    """True when `author` is PuddingBot itself (bot.user), not some other bot."""
+    if author is None:
+        return False
+    bot_user = getattr(bot, "user", None)
+    if bot_user is not None:
+        try:
+            if author == bot_user:
+                return True
+        except Exception:
+            pass
+        bot_id = getattr(bot_user, "id", None)
+        author_id = getattr(author, "id", None)
+        if bot_id is not None and author_id is not None and str(author_id) == str(bot_id):
+            return True
+        return False
+    return str(getattr(author, "id", "") or "") == str(BOT_USER_ID)
+
+
+async def fetch_referenced_message(message: Message):
+    """Return the Discord message this reply points at, or None if it cannot be resolved.
+
+    Checks `message.reference.resolved` first and only fetches when that value is
+    missing. Deleted, forbidden, or failed lookups return None without raising.
+    """
+    reference = getattr(message, "reference", None)
+    if reference is None:
+        return None
+    resolved = getattr(reference, "resolved", None)
+    if _is_deleted_referenced_message(resolved):
+        return None
+    if _is_resolved_discord_message(resolved):
+        return resolved
+    message_id = getattr(reference, "message_id", None)
+    if not message_id:
+        return None
+    channel = getattr(message, "channel", None)
+    channel_id = getattr(reference, "channel_id", None)
+    current_id = getattr(channel, "id", None)
+    try:
+        if channel_id and current_id and int(channel_id) != int(current_id):
+            channel = bot.get_channel(int(channel_id))
+            if channel is None:
+                channel = await bot.fetch_channel(int(channel_id))
+        if channel is None or not hasattr(channel, "fetch_message"):
+            return None
+        fetched = await channel.fetch_message(int(message_id))
+    except (NotFound, Forbidden, HTTPException, TypeError, ValueError):
+        return None
+    except Exception as exc:
+        print(f"[llm] replied-to message lookup failed: {type(exc).__name__}")
+        return None
+    if _is_deleted_referenced_message(fetched) or not _is_resolved_discord_message(fetched):
+        return None
+    return fetched
+
+
+async def is_reply_to_puddingbot(message: Message) -> bool:
+    """True when this Discord reply quotes a message authored by PuddingBot."""
+    referenced = await fetch_referenced_message(message)
+    if referenced is None:
+        return False
+    return authored_by_puddingbot(getattr(referenced, "author", None))
+
+
+def format_referenced_context(referenced) -> str:
+    if referenced is None:
+        return format_reply_context("", "", unavailable=True)
+    author = getattr(referenced, "author", None)
+    return format_reply_context(
+        _reply_author_name(author),
+        _reply_message_text(referenced),
+        self_reply=authored_by_puddingbot(author),
+    )
+
+
 async def resolve_replied_to_context(message: Message) -> Optional[str]:
     """Fetch the one message this Discord reply points at. Never follows nested replies."""
     reference = getattr(message, "reference", None)
     if reference is None:
         return None
-    resolved = getattr(reference, "resolved", None)
-    deleted_type = getattr(discord, "DeletedReferencedMessage", ())
-    if resolved is not None and deleted_type and isinstance(resolved, deleted_type):
-        return format_reply_context("", "", unavailable=True)
-    if resolved is None:
-        message_id = getattr(reference, "message_id", None)
-        if not message_id:
-            return format_reply_context("", "", unavailable=True)
-        channel = getattr(message, "channel", None)
-        channel_id = getattr(reference, "channel_id", None)
-        current_id = getattr(channel, "id", None)
-        try:
-            if channel_id and current_id and int(channel_id) != int(current_id):
-                channel = bot.get_channel(int(channel_id))
-                if channel is None:
-                    channel = await bot.fetch_channel(int(channel_id))
-            if channel is None or not hasattr(channel, "fetch_message"):
-                return format_reply_context("", "", unavailable=True)
-            resolved = await channel.fetch_message(int(message_id))
-        except (NotFound, Forbidden, HTTPException, TypeError, ValueError):
-            return format_reply_context("", "", unavailable=True)
-        except Exception as exc:
-            print(f"[llm] replied-to message lookup failed: {type(exc).__name__}")
-            return format_reply_context("", "", unavailable=True)
-    if resolved is None:
-        return format_reply_context("", "", unavailable=True)
-    author = getattr(resolved, "author", None)
-    return format_reply_context(_reply_author_name(author), _reply_message_text(resolved))
+    referenced = await fetch_referenced_message(message)
+    return format_referenced_context(referenced)
 
 
 def _discord_identity(user) -> dict:
@@ -206,9 +272,13 @@ async def resolve_channel_context(message: Message) -> Optional[str]:
     channel = getattr(message, "channel", None)
     if channel is None or not hasattr(channel, "history"):
         return None
+    skip_id = getattr(getattr(message, "reference", None), "message_id", None)
     collected = []
     try:
         async for prior in channel.history(limit=16, before=message):
+            prior_id = getattr(prior, "id", None)
+            if skip_id is not None and prior_id is not None and str(prior_id) == str(skip_id):
+                continue
             payload = _channel_message_payload(prior)
             if payload:
                 collected.append(payload)
@@ -402,8 +472,16 @@ async def send_message(message: Message, user_message: str, user="Nobody") -> No
         channel_context = None
         speaker = None
         mentioned_users = None
-        if mentions_bot(user_message):
-            reply_context = await resolve_replied_to_context(message)
+        referenced = None
+        if getattr(message, "reference", None) is not None:
+            referenced = await fetch_referenced_message(message)
+        reply_to_bot = referenced is not None and authored_by_puddingbot(
+            getattr(referenced, "author", None)
+        )
+        addressed = mentions_bot(user_message) or reply_to_bot
+        if addressed:
+            if getattr(message, "reference", None) is not None:
+                reply_context = format_referenced_context(referenced)
             channel_context = await resolve_channel_context(message)
             speaker = _discord_identity(getattr(message, "author", None))
             mentioned_users = [
@@ -422,6 +500,7 @@ async def send_message(message: Message, user_message: str, user="Nobody") -> No
                 channel_context=channel_context,
                 speaker=speaker,
                 mentioned_users=mentioned_users,
+                addressed=addressed,
             )
             if isinstance(response, PatternResult):
                 print("[PuddingBot]: " + response.content)
@@ -755,6 +834,9 @@ async def on_message(message: Message) -> None:
         # DM links are handled by cogs.dm_media — skip AI chatter for those
         is_dm = message.guild is None
         if not (is_dm and message_has_http_url(user_message)):
+            # @PuddingBot mentions and Discord replies to PuddingBot share this path.
+            # send_message treats a reply to bot.user the same as a mention, including
+            # when the user turned the reply ping off.
             await send_message(message, user_message, message.author.id)
 
     await bot.process_commands(message)

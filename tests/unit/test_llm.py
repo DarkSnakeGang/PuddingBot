@@ -2274,6 +2274,8 @@ def test_reply_context_formatter_handles_edge_cases():
     long = format_reply_context("Cara", "x" * 900, limit=700)
     assert long.endswith("...")
     assert len(long) < 760
+    own = format_reply_context("PuddingBot", "Wall mode adds walls.", self_reply=True)
+    assert own == "Replying to your (PuddingBot's) earlier message: Wall mode adds walls."
     only_reply = compose_mention_prompt("", unavailable)
     assert only_reply == unavailable
     both = compose_mention_prompt("why?", stripped)
@@ -2331,14 +2333,14 @@ def test_resolve_replied_to_context_covers_fetch_and_deleted(monkeypatch):
     missing = asyncio.run(main.resolve_replied_to_context(Missing()))
     assert "unavailable" in missing
 
-    bot_author = type("A", (), {"display_name": "PuddingBot"})()
+    bot_author = type("A", (), {"display_name": "PuddingBot", "id": 1210325027023753307})()
     bot_msg = type(
         "M",
         (),
         {"author": bot_author, "clean_content": "I hold 3 WRs", "content": "I hold 3 WRs", "attachments": []},
     )()
     own = asyncio.run(main.resolve_replied_to_context(Message(Reference(bot_msg))))
-    assert own == "Replied-to message from PuddingBot: I hold 3 WRs"
+    assert own == "Replying to your (PuddingBot's) earlier message: I hold 3 WRs"
 
     none = asyncio.run(main.resolve_replied_to_context(type("M", (), {"reference": None})()))
     assert none is None

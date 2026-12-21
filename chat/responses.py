@@ -299,6 +299,7 @@ def format_reply_context(
     content: str,
     *,
     unavailable: bool = False,
+    self_reply: bool = False,
     limit: int = REPLY_EXCERPT_CHARS,
 ) -> str:
     """One-level labeled excerpt of a Discord message being replied to."""
@@ -312,6 +313,8 @@ def format_reply_context(
     cap = max(40, int(limit or REPLY_EXCERPT_CHARS))
     if len(body) > cap:
         body = body[: cap - 3].rstrip() + "..."
+    if self_reply:
+        return f"Replying to your (PuddingBot's) earlier message: {body}"
     return f"Replied-to message from {name}: {body}"
 
 
@@ -443,6 +446,7 @@ def get_response(
     channel_context=None,
     speaker=None,
     mentioned_users=None,
+    addressed=False,
 ) -> str:
     blocked_users = {"1118731833262231714"}
     global context
@@ -483,7 +487,7 @@ def get_response(
         if _TRIGGER_RES["pause"].search(lowered):
             return "Press Q in Remix or Remix Ultra"
 
-    if _MENTION_RE.search(user_input):
+    if _MENTION_RE.search(user_input) or addressed:
         print(f"[BOT PINGED] User {user} sent: {user_input}")
         
         if user in blocked_users: # Blocked him from using the bot
