@@ -508,6 +508,9 @@ def test_system_prompt_stays_compact_and_keeps_key_facts():
         "fss_record(mode,run,apples?,speed?,size?,date?)",
         "MUST call fss_record not fss_player",
         "MUST call fss_stats",
+        "kind=popular",
+        "You HAVE live public FastSnakeStats access",
+        "never claim otherwise",
         "CLTincknell (not a leaderboard player)",
         "developer, not a top player",
         "coil namesakes, not a ranking",
@@ -2011,7 +2014,7 @@ def test_fss_lookup_errors_are_graceful(monkeypatch):
     assert "no record found" in no_record
 
     bad_kind = gpt.fss_stats(kind="career")
-    assert "kind must be rankings or leaderboard" in bad_kind
+    assert "kind must be rankings, leaderboard, or popular" in bad_kind
 
     missing_board = gpt.fss_stats(kind="leaderboard", apples="1 Apple")
     assert "leaderboard needs" in missing_board
@@ -2475,10 +2478,23 @@ def test_fss_query_and_unverified_wr_detectors():
     assert gpt.looks_like_fss_query("summarize top 5 players with noteworthy runs")
     assert gpt.looks_like_fss_query("who are the best players?")
     assert gpt.looks_like_fss_query("leaderboard leaders")
+    assert gpt.looks_like_fss_query(
+        "if you had to guess, what do you think the most popular snake categories are"
+    )
+    assert gpt.looks_like_popular_category_query(
+        "if you had to guess, what do you think the most popular snake categories are"
+    )
+    assert gpt.looks_like_popular_category_query("what are the most-played snake modes?")
+    assert gpt.looks_like_popular_category_query("most contested snake categories")
+    assert gpt.looks_like_missing_fss_access_claim(
+        "The actual numbers would be in the Discord or FastSnakeStats activity data, which I don't have access to."
+    )
     assert gpt.looks_like_top_player_query("summerize top 5 players with note worthy runs")
     assert gpt.top_n_from_query("summerize top 5 players with note worthy runs") == 5
     assert not gpt.looks_like_fss_query("what is wall mode?")
     assert not gpt.looks_like_fss_query("who are you?")
+    assert not gpt.looks_like_popular_category_query("what is wall mode?")
+    assert not gpt.looks_like_popular_category_query("who are you?")
     assert not gpt.looks_like_top_player_query("what is wall mode?")
     assert not gpt.looks_like_top_player_query("top 5 mods")
     hallucinated = (

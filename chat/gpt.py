@@ -53,8 +53,9 @@ QUEUE_FULL_MESSAGE = (
     "Please try again in a moment."
 )
 FSS_RETRY_REMINDER = (
-    "That draft is unverified. Do not answer FastSnakeStats questions from memory "
-    "or from earlier chat. Call the matching tool now: fss_record for who holds a WR, "
+    "That draft is unverified. You HAVE live public FastSnakeStats access. "
+    "Do not answer FastSnakeStats questions from memory or claim you lack that data. "
+    "Call the matching tool now: fss_record for who holds a WR, "
     "fss_player or fss_career for a named player, fss_compare, fss_unheld, "
     "or fss_stats. Defaults: 1 Apple, Normal, Standard. Then answer only from the tool result."
 )
@@ -63,6 +64,13 @@ FSS_STATS_RETRY_REMINDER = (
     "Call fss_stats now with kind=rankings and limit set to the requested top N (default 5). "
     "Use the live ranking and the notable holds in the tool result. "
     "Do not list Google Snake's creator or mod developers as top players unless they appear in that ranking."
+)
+FSS_POPULAR_RETRY_REMINDER = (
+    "That draft is unverified. You HAVE live public FastSnakeStats access. "
+    "Do not guess popular categories or claim you lack FastSnakeStats data. "
+    "Call fss_stats now with kind=popular and limit set to the requested top N (default 8). "
+    "Answer only from the tool result and name the metric it reports "
+    "(submitted runs, distinct players, unique WR holders, WR flips)."
 )
 FSS_UNVERIFIED_REPLY = (
     "I couldn't verify that FastSnakeStats lookup just now, so I won't guess a world record. "
@@ -440,11 +448,11 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "fss_stats",
-            "description": "Top players, rankings, notable holds. kind=leaderboard for one board.",
+            "description": "Rankings, leaderboards, or category popularity. kind=popular for most-played modes.",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "kind": {"type": "string", "description": "rankings|leaderboard"},
+                    "kind": {"type": "string", "description": "rankings|leaderboard|popular"},
                     "apples": {"type": "string", "description": "Board apples"},
                     "speed": {"type": "string", "description": "Board speed"},
                     "size": {"type": "string", "description": "Board size"},
@@ -987,12 +995,64 @@ def top_n_from_query(text: str, default: int = 5) -> int:
     return max(1, min(value, 15))
 
 
+def looks_like_popular_category_query(text: str) -> bool:
+    """True for popular / most-played / most-active / most-contested category questions."""
+    lowered = re.sub(r"\s+", " ", (text or "").lower()).strip()
+    if not lowered:
+        return False
+    category_words = bool(
+        re.search(r"\b(?:categor(?:y|ies)|modes?|boards?|snake)\b", lowered)
+    )
+    popularity_words = bool(
+        re.search(
+            r"\b(?:popular|most[- ]played|most[- ]active|most[- ]contested|"
+            r"played the most|activity)\b",
+            lowered,
+        )
+    )
+    if popularity_words and category_words:
+        return True
+    if re.search(r"\bmost popular\b", lowered) and (
+        "snake" in lowered or "categor" in lowered or "mode" in lowered
+    ):
+        return True
+    if re.search(r"\bif you had to guess\b", lowered) and popularity_words:
+        return True
+    return False
+
+
+def looks_like_missing_fss_access_claim(text: str) -> bool:
+    """True when a reply falsely claims FastSnakeStats data is unavailable."""
+    lowered = re.sub(r"\s+", " ", (text or "").lower()).strip()
+    if not lowered:
+        return False
+    mentions_fss = bool(
+        re.search(r"fastsnake|snake stats|snakestats|fast snake stats|\bfss\b", lowered)
+    )
+    no_access = bool(
+        re.search(
+            r"(?:don't|do not|dont|cannot|can't|no)\s+(?:have\s+)?access|"
+            r"which i don't have access|"
+            r"i don't have access|"
+            r"do not have access",
+            lowered,
+        )
+    )
+    if mentions_fss and no_access:
+        return True
+    if no_access and re.search(r"\b(?:activity data|discord or fastsnake)", lowered):
+        return True
+    return False
+
+
 def looks_like_fss_query(text: str) -> bool:
     """True when the latest user message is asking for a live FastSnakeStats lookup."""
     lowered = re.sub(r"\s+", " ", (text or "").lower()).strip()
     if not lowered:
         return False
     if looks_like_top_player_query(lowered):
+        return True
+    if looks_like_popular_category_query(lowered):
         return True
     if re.search(r"\b(?:unheld|never[- ]held)\b", lowered):
         return True
@@ -1138,6 +1198,8 @@ def needs_fss_tool_retry(messages: List[Dict[str, Any]], reply: str) -> bool:
     """Retry when this turn called no tools and the query or draft is an unverified WR lookup."""
     if looks_like_unverified_wr_reply(reply):
         return True
+    if looks_like_missing_fss_access_claim(reply):
+        return True
     user_text = latest_user_text(messages)
     if looks_like_fss_query(user_text):
         return True
@@ -1170,6 +1232,9 @@ def retry_reminder_for(messages: List[Dict[str, Any]]) -> str:
             "Do not call fss_record for a player skill or WR-count question. "
             "Answer only from that tool result."
         )
+    if looks_like_popular_category_query(user_text):
+        limit = top_n_from_query(user_text, default=8)
+        return f"{FSS_POPULAR_RETRY_REMINDER} Use limit={limit}."
     if looks_like_top_player_query(user_text):
         limit = top_n_from_query(user_text)
         return (
@@ -1190,6 +1255,21 @@ def ranking_tools_satisfied(messages: List[Dict[str, Any]], called_tools: List[s
     if not looks_like_top_player_query(latest_user_text(messages)):
         return True
     return "fss_stats" in called_tools
+
+
+def popular_tools_satisfied(
+    messages: List[Dict[str, Any]],
+    called_tools: List[str],
+    tool_chunks: Optional[List[str]] = None,
+) -> bool:
+    if not looks_like_popular_category_query(latest_user_text(messages)):
+        return True
+    if "fss_stats" not in called_tools:
+        return False
+    chunks = tool_chunks or []
+    if not chunks:
+        return True
+    return any("FastSnakeStats category popularity" in (chunk or "") for chunk in chunks)
 
 
 def ranking_names_from_tool(text: str) -> List[str]:
@@ -1221,8 +1301,16 @@ def format_rankings_reply(tool_text: str) -> str:
     return _clean_reply("Live FastSnakeStats ranking:\n" + "\n".join(lines[:24]))
 
 
-def _inject_fss_stats(working: List[Dict[str, Any]], limit: int) -> str:
-    args = {"kind": "rankings", "limit": limit}
+def format_popular_reply(tool_text: str) -> str:
+    body = (tool_text or "").strip()
+    if not body or body.startswith("fss_stats error:"):
+        return FSS_UNVERIFIED_REPLY
+    lines = [line for line in body.splitlines() if line.strip()]
+    return _clean_reply("Live FastSnakeStats category popularity:\n" + "\n".join(lines[:28]))
+
+
+def _inject_fss_stats(working: List[Dict[str, Any]], limit: int, kind: str = "rankings") -> str:
+    args = {"kind": kind, "limit": limit}
     print(f"[llm] FSS ranking guardrail: calling fss_stats({args})")
     result = _run_tool("fss_stats", args)
     working.append(
@@ -1364,6 +1452,7 @@ def _generate(messages: List[Dict[str, Any]], status_notify) -> str:
             cleaned = _clean_reply(content)
             if cleaned:
                 ranking_query = looks_like_top_player_query(latest_user_text(messages))
+                popular_query = looks_like_popular_category_query(latest_user_text(messages))
                 if not tool_chunks and needs_fss_tool_retry(messages, cleaned):
                     if not skipped_retry_used:
                         skipped_retry_used = True
@@ -1372,6 +1461,17 @@ def _generate(messages: List[Dict[str, Any]], status_notify) -> str:
                             working.pop()
                         working.append({"role": "user", "content": retry_reminder_for(messages)})
                         tool_choice = "required"
+                        max_turns += 1
+                        continue
+                    if popular_query:
+                        if working and working[-1].get("role") == "assistant":
+                            working.pop()
+                        result = _inject_fss_stats(
+                            working, top_n_from_query(latest_user_text(messages), default=8), kind="popular"
+                        )
+                        called_tools.append("fss_stats")
+                        tool_chunks.append(result)
+                        _notify(status_notify, "Checking FastSnakeStats...")
                         max_turns += 1
                         continue
                     if ranking_query:
@@ -1406,6 +1506,26 @@ def _generate(messages: List[Dict[str, Any]], status_notify) -> str:
                     _notify(status_notify, "Checking FastSnakeStats...")
                     max_turns += 1
                     continue
+                if popular_query and not popular_tools_satisfied(messages, called_tools, tool_chunks):
+                    if not skipped_retry_used:
+                        skipped_retry_used = True
+                        print("[llm] FSS popularity guardrail: retrying for fss_stats kind=popular")
+                        if working and working[-1].get("role") == "assistant":
+                            working.pop()
+                        working.append({"role": "user", "content": retry_reminder_for(messages)})
+                        tool_choice = "required"
+                        max_turns += 1
+                        continue
+                    if working and working[-1].get("role") == "assistant":
+                        working.pop()
+                    result = _inject_fss_stats(
+                        working, top_n_from_query(latest_user_text(messages), default=8), kind="popular"
+                    )
+                    called_tools.append("fss_stats")
+                    tool_chunks.append(result)
+                    _notify(status_notify, "Checking FastSnakeStats...")
+                    max_turns += 1
+                    continue
                 if ranking_query and tool_chunks:
                     stats_text = next(
                         (chunk for chunk in reversed(tool_chunks) if "FastSnakeStats rankings" in chunk),
@@ -1414,6 +1534,24 @@ def _generate(messages: List[Dict[str, Any]], status_notify) -> str:
                     if looks_like_ungrounded_ranking_reply(cleaned, stats_text):
                         print("[llm] FSS ranking guardrail: replacing ungrounded ranking reply")
                         return _with_sources(format_rankings_reply(stats_text), tool_chunks)
+                if popular_query and (
+                    looks_like_missing_fss_access_claim(cleaned)
+                    or looks_like_ungrounded_ranking_reply(cleaned)
+                ):
+                    stats_text = next(
+                        (
+                            chunk
+                            for chunk in reversed(tool_chunks)
+                            if "FastSnakeStats category popularity" in chunk
+                        ),
+                        "",
+                    )
+                    if stats_text:
+                        print("[llm] FSS popularity guardrail: replacing ungrounded popularity reply")
+                        return _with_sources(format_popular_reply(stats_text), tool_chunks)
+                if looks_like_missing_fss_access_claim(cleaned):
+                    print("[llm] FSS access guardrail: refusing false no-access claim")
+                    return FSS_UNVERIFIED_REPLY
                 return _with_sources(cleaned, tool_chunks)
             break
         if named_player_lookup(messages) and not any(
@@ -1431,7 +1569,10 @@ def _generate(messages: List[Dict[str, Any]], status_notify) -> str:
             print("[llm] FSS player guardrail: refusing wrong-tool player answer")
             return FSS_UNVERIFIED_REPLY
         if (
-            looks_like_top_player_query(latest_user_text(messages))
+            (
+                looks_like_top_player_query(latest_user_text(messages))
+                or looks_like_popular_category_query(latest_user_text(messages))
+            )
             and not named_player_lookup(messages)
             and not any(call["name"] == "fss_stats" for call in calls)
             and "fss_stats" not in called_tools
@@ -1447,7 +1588,15 @@ def _generate(messages: List[Dict[str, Any]], status_notify) -> str:
                 continue
             if working and working[-1].get("role") == "assistant":
                 working.pop()
-            result = _inject_fss_stats(working, top_n_from_query(latest_user_text(messages)))
+            popular_query = looks_like_popular_category_query(latest_user_text(messages))
+            result = _inject_fss_stats(
+                working,
+                top_n_from_query(
+                    latest_user_text(messages),
+                    default=8 if popular_query else 5,
+                ),
+                kind="popular" if popular_query else "rankings",
+            )
             called_tools.append("fss_stats")
             tool_chunks.append(result)
             _notify(status_notify, "Checking FastSnakeStats...")
@@ -1460,9 +1609,28 @@ def _generate(messages: List[Dict[str, Any]], status_notify) -> str:
                 _notify(status_notify, "Opening a page...")
             elif call["name"] in FSS_TOOL_NAMES:
                 _notify(status_notify, "Checking FastSnakeStats...")
-            print(f"[llm] tool {call['name']}({call['arguments']})")
+            args = call["arguments"]
+            if (
+                call["name"] == "fss_stats"
+                and looks_like_popular_category_query(latest_user_text(messages))
+                and not looks_like_top_player_query(latest_user_text(messages))
+            ):
+                kind = str(args.get("kind") or "").strip().lower()
+                if kind not in (
+                    "popular",
+                    "popularity",
+                    "activity",
+                    "categories",
+                    "category",
+                    "modes",
+                    "contested",
+                ):
+                    args = dict(args)
+                    args["kind"] = "popular"
+                    args.setdefault("limit", top_n_from_query(latest_user_text(messages), default=8))
+            print(f"[llm] tool {call['name']}({args})")
             called_tools.append(call["name"])
-            result = _run_tool(call["name"], call["arguments"])
+            result = _run_tool(call["name"], args)
             tool_chunks.append(result)
             wrapped = _fss_payload(result) if call["name"] in FSS_TOOL_NAMES else _untrusted(result)
             working.append(
@@ -1478,12 +1646,26 @@ def _generate(messages: List[Dict[str, Any]], status_notify) -> str:
     raw = (message.get("content") or "") if isinstance(message.get("content"), str) else ""
     cleaned = _clean_reply(raw)
     if not tool_chunks and needs_fss_tool_retry(messages, cleaned):
+        if looks_like_popular_category_query(latest_user_text(messages)):
+            result = fss_stats(
+                kind="popular",
+                limit=top_n_from_query(latest_user_text(messages), default=8),
+            )
+            return _with_sources(format_popular_reply(result), [result])
         if looks_like_top_player_query(latest_user_text(messages)):
             result = fss_stats(kind="rankings", limit=top_n_from_query(latest_user_text(messages)))
             return _with_sources(format_rankings_reply(result), [result])
         return _safe_unverified_reply(cleaned)
     if not player_tools_satisfied(messages, called_tools):
         return FSS_UNVERIFIED_REPLY
+    if looks_like_popular_category_query(latest_user_text(messages)) and not popular_tools_satisfied(
+        messages, called_tools, tool_chunks
+    ):
+        result = fss_stats(
+            kind="popular",
+            limit=top_n_from_query(latest_user_text(messages), default=8),
+        )
+        return _with_sources(format_popular_reply(result), [result])
     if looks_like_top_player_query(latest_user_text(messages)) and not ranking_tools_satisfied(
         messages, called_tools
     ):
@@ -1496,6 +1678,17 @@ def _generate(messages: List[Dict[str, Any]], status_notify) -> str:
         )
         if looks_like_ungrounded_ranking_reply(cleaned, stats_text):
             return _with_sources(format_rankings_reply(stats_text), tool_chunks)
+    if looks_like_popular_category_query(latest_user_text(messages)) and (
+        looks_like_missing_fss_access_claim(cleaned) or looks_like_ungrounded_ranking_reply(cleaned)
+    ):
+        stats_text = next(
+            (chunk for chunk in reversed(tool_chunks) if "FastSnakeStats category popularity" in chunk),
+            "",
+        )
+        if stats_text:
+            return _with_sources(format_popular_reply(stats_text), tool_chunks)
+    if looks_like_missing_fss_access_claim(cleaned):
+        return FSS_UNVERIFIED_REPLY
     return _with_sources(cleaned or "Sorry, I couldn't generate a response right now.", tool_chunks)
 
 

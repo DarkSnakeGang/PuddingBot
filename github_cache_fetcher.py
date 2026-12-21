@@ -95,6 +95,75 @@ def classify_shard_runs(shard: Dict) -> Dict[str, Dict]:
     return {'runs': classified, 'examinerNames': examiner_names, 'playerNames': player_names}
 
 
+def _activity_player_key(record: Dict) -> Optional[str]:
+    player_id = record.get('playerId')
+    if player_id and not record.get('guest'):
+        return str(player_id)
+    name = str(record.get('playerName') or '').strip()
+    if name:
+        return f"guest:{name.lower()}"
+    return None
+
+
+def classify_shard_activity(shard: Dict) -> Dict[str, Tuple[str, Optional[str]]]:
+    """Submitted board runs of one archive shard: run id -> (category key, player key)."""
+    runs = (shard or {}).get('runs') or {}
+    records = runs.values() if isinstance(runs, dict) else runs
+    classified: Dict[str, Tuple[str, Optional[str]]] = {}
+    for record in records:
+        if not isinstance(record, dict) or not record.get('id'):
+            continue
+        category = str(record.get('category') or '').strip()
+        if category.count('|') != 4:
+            continue
+        classified[str(record['id'])] = (category, _activity_player_key(record))
+    return classified
+
+
+def tally_category_activity(shards: Iterable[Dict[str, Tuple[str, Optional[str]]]]) -> Dict:
+    """Submitted-run and distinct-player counts per board and per game mode.
+
+    A run listed in two shards counts once. Mode/total player counts are unions,
+    not sums of per-board player counts.
+    """
+    merged: Dict[str, Tuple[str, Optional[str]]] = {}
+    for shard in shards:
+        merged.update(shard or {})
+
+    categories: Dict[str, Dict[str, Any]] = {}
+    modes: Dict[str, Dict[str, Any]] = {}
+    all_players = set()
+    for category, player in merged.values():
+        cat = categories.get(category)
+        if cat is None:
+            cat = {'runs': 0, 'players': set()}
+            categories[category] = cat
+        cat['runs'] += 1
+        mode = category.split('|')[3]
+        mode_row = modes.get(mode)
+        if mode_row is None:
+            mode_row = {'runs': 0, 'players': set()}
+            modes[mode] = mode_row
+        mode_row['runs'] += 1
+        if player:
+            cat['players'].add(player)
+            mode_row['players'].add(player)
+            all_players.add(player)
+
+    def freeze(rows: Dict[str, Dict[str, Any]]) -> Dict[str, Dict[str, int]]:
+        return {
+            key: {'runs': row['runs'], 'players': len(row['players'])}
+            for key, row in rows.items()
+        }
+
+    return {
+        'categories': freeze(categories),
+        'modes': freeze(modes),
+        'totalRuns': len(merged),
+        'totalPlayers': len(all_players),
+    }
+
+
 def tally_verified(shards: Iterable[Dict[str, Dict]], index_examiners: Optional[Dict] = None) -> Dict:
     """Verified run counts per game and per examiner across shards (a run listed twice counts once).
 
@@ -187,6 +256,8 @@ class GitHubCacheFetcher:
         )
         # shard path -> {'stamp', 'runs': {run id: game key}}; only changed shards re-download
         self._verified_shards: Dict[str, Dict[str, Any]] = {}
+        # shard path -> {'stamp', 'runs': {run id: (category, player key)}}
+        self._activity_shards: Dict[str, Dict[str, Any]] = {}
         # name -> {'data', 'expires' (monotonic seconds), 'loads' (attempt counter)}
         self._cache: Dict[str, Dict[str, Any]] = {}
         self._locks: Dict[str, asyncio.Lock] = {}
@@ -1183,6 +1254,60 @@ class GitHubCacheFetcher:
          'lastVerifyDate', 'shards', 'missingShards'}
         """
         return await self._cached('verified_counts', self._load_verified_counts, force_refresh)
+
+    async def _load_category_activity(self) -> Optional[Dict]:
+        index, use_local = await self._load_runs_archive_index()
+        if not index:
+            return None
+        shards = [
+            s for s in index['shards']
+            if isinstance(s, dict) and s.get('board') and _safe_shard_path(s.get('path'))
+        ]
+        index_stamp = _updated_stamp(index)
+        slots = asyncio.Semaphore(SHARD_FETCH_CONCURRENCY)
+
+        async def refresh(shard: Dict) -> bool:
+            path = shard['path']
+            stamp = str(shard.get('sha') or shard.get('updated') or shard.get('count') or index_stamp)
+            cached = self._activity_shards.get(path)
+            if cached and cached['stamp'] == stamp:
+                return True
+            async with slots:
+                data = await self._load_runs_archive_shard(path, use_local)
+            if not isinstance(data, dict):
+                return cached is not None
+            classified = await asyncio.to_thread(classify_shard_activity, data)
+            self._activity_shards[path] = {'stamp': stamp, 'runs': classified}
+            return True
+
+        loaded = await asyncio.gather(*(refresh(shard) for shard in shards))
+        live = {shard['path'] for shard in shards}
+        for path in list(self._activity_shards):
+            if path not in live:
+                del self._activity_shards[path]
+        if shards and not any(loaded):
+            return None
+        counts = await asyncio.to_thread(
+            tally_category_activity,
+            [entry['runs'] for path, entry in self._activity_shards.items() if path in live],
+        )
+        return {
+            **counts,
+            'lastUpdated': index.get('lastUpdated') or '',
+            'lastVerifyDate': index.get('lastVerifyDate') or '',
+            'indexTotalRuns': index.get('totalRuns') or 0,
+            'shards': len(shards),
+            'missingShards': loaded.count(False),
+        }
+
+    async def get_category_activity(self, force_refresh: bool = False) -> Optional[Dict]:
+        """Submitted runs and distinct players per FastSnakeStats board and mode.
+
+        Built from public runs-archive shards. {'categories': {key: {runs, players}},
+        'modes': {mode: {runs, players}}, 'totalRuns', 'totalPlayers', 'lastUpdated',
+        'lastVerifyDate', 'indexTotalRuns', 'shards', 'missingShards'}
+        """
+        return await self._cached('category_activity', self._load_category_activity, force_refresh)
 
 
 # Create global instance

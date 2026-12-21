@@ -26,6 +26,22 @@ COMPARE_HOLD_LIMIT = 6
 UNHELD_LIMIT_DEFAULT = 10
 UNHELD_LIMIT_MAX = 15
 UNHELD_TIERS = ("Warmup", "Easy", "Medium", "Hard", "Mythic", "Lottery", "Inhuman")
+POPULAR_LIMIT_DEFAULT = 8
+POPULAR_LIMIT_MAX = 15
+POPULAR_KINDS = frozenset(
+    {
+        "popular",
+        "popularity",
+        "activity",
+        "categories",
+        "category",
+        "modes",
+        "most-played",
+        "mostplayed",
+        "contested",
+    }
+)
+ACTIVITY_TIMEOUT = 90
 
 _DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _async_loop = None
@@ -649,13 +665,280 @@ async def _leaderboard_async(args: Dict[str, Any]) -> str:
     return _trim("\n".join(lines))
 
 
+def _popular_limit(value: Any) -> int:
+    try:
+        limit = int(value)
+    except (TypeError, ValueError):
+        return POPULAR_LIMIT_DEFAULT
+    return max(1, min(limit, POPULAR_LIMIT_MAX))
+
+
+def _popular_sort_key(kind: str, archive_ok: bool):
+    if kind == "contested" or not archive_ok:
+        return lambda row: (
+            -row["flips"],
+            -row["uniqueHolders"],
+            -row["runs"],
+            -row["players"],
+            row["label"],
+        )
+    return lambda row: (-row["runs"], -row["players"], -row["flips"], row["label"])
+
+
+def _board_filters(args: Dict[str, Any]) -> Tuple[Dict[str, Optional[str]], Optional[str]]:
+    apples = match_apples(args.get("apples")) if args.get("apples") else None
+    speed = match_speed(args.get("speed")) if args.get("speed") else None
+    size = match_size(args.get("size")) if args.get("size") else None
+    mode = (
+        match_mode(args.get("mode") or args.get("game_mode"))
+        if (args.get("mode") or args.get("game_mode"))
+        else None
+    )
+    run = match_run(args.get("run")) if args.get("run") else None
+    if args.get("apples") and not apples:
+        return {}, "unknown apples"
+    if args.get("speed") and not speed:
+        return {}, "unknown speed"
+    if args.get("size") and not size:
+        return {}, "unknown size"
+    if (args.get("mode") or args.get("game_mode")) and not mode:
+        return {}, "unknown mode"
+    if args.get("run") and not run:
+        return {}, "unknown run"
+    return {
+        "apples": apples,
+        "speed": speed,
+        "size": size,
+        "mode": mode,
+        "run": run,
+    }, None
+
+
+def _category_matches_board_filters(category: str, filters: Dict[str, Optional[str]], ce: str) -> bool:
+    if not dm.category_allowed_for_ce_display(category, ce):
+        return False
+    parts = dm.parse_category_parts(category)
+    if filters.get("apples") and parts.get("apple_amount") != filters["apples"]:
+        return False
+    if filters.get("speed") and parts.get("speed") != filters["speed"]:
+        return False
+    if filters.get("size") and parts.get("size") != filters["size"]:
+        return False
+    if filters.get("mode") and parts.get("game_mode") != filters["mode"]:
+        return False
+    if filters.get("run") and parts.get("run_mode") != filters["run"]:
+        return False
+    return True
+
+
+def _explorer_board_metrics(explorer: Optional[Dict]) -> Dict[str, Dict[str, int]]:
+    metrics: Dict[str, Dict[str, int]] = {}
+    for row in (explorer or {}).get("popularity") or []:
+        category = row.get("category") or ""
+        if not category:
+            continue
+        metrics[category] = {
+            "uniqueHolders": int(row.get("uniqueHolders") or 0),
+            "flips": int(row.get("flips") or 0),
+            "daysWithRecord": int(row.get("daysWithRecord") or 0),
+        }
+    for row in (explorer or {}).get("contested") or []:
+        category = row.get("category") or ""
+        if not category:
+            continue
+        current = metrics.setdefault(
+            category,
+            {"uniqueHolders": 0, "flips": 0, "daysWithRecord": 0},
+        )
+        current["uniqueHolders"] = int(row.get("uniqueHolders") or current["uniqueHolders"])
+        current["flips"] = int(row.get("flips") or current["flips"])
+        current["daysWithRecord"] = int(row.get("daysWithRecord") or current["daysWithRecord"])
+    return metrics
+
+
+def _format_popular_row(index: int, row: Dict[str, Any], board: bool) -> str:
+    bits = [
+        f"{row['runs']} submitted runs",
+        f"{row['players']} distinct players",
+    ]
+    if board:
+        bits.append(f"{row['uniqueHolders']} unique WR holders")
+    bits.append(f"{row['flips']} WR flips")
+    return f"{index}. {row['label']} — " + ", ".join(bits)
+
+
+async def _popular_async(args: Dict[str, Any]) -> str:
+    kind = str(args.get("kind") or "popular").strip().lower()
+    filters, filter_error = _board_filters(args)
+    if filter_error:
+        return f"fss_stats error: {filter_error}"
+
+    ce = _normalize_fss_ce(args.get("ce_display"))
+    activity = await github_cache_fetcher.get_category_activity()
+    explorer = await github_cache_fetcher.fetch_statistics_explorer()
+    if not activity and not explorer:
+        return "fss_stats error: category popularity unavailable"
+
+    board_metrics = _explorer_board_metrics(explorer)
+    boards: List[Dict[str, Any]] = []
+    mode_runs: Dict[str, int] = {}
+    mode_flips: Dict[str, int] = {}
+    seen_categories = set()
+    setting_filters = any(filters.get(key) for key in ("apples", "speed", "size", "run"))
+
+    activity_categories = (activity or {}).get("categories") or {}
+    for category, counts in activity_categories.items():
+        if not _category_matches_board_filters(category, filters, ce):
+            continue
+        seen_categories.add(category)
+        extra = board_metrics.get(category) or {}
+        mode = dm.parse_category_parts(category).get("game_mode") or "?"
+        runs = int((counts or {}).get("runs") or 0)
+        players = int((counts or {}).get("players") or 0)
+        flips = int(extra.get("flips") or 0)
+        boards.append(
+            {
+                "label": dm.format_category_key(category, with_icons=False),
+                "category": category,
+                "mode": mode,
+                "runs": runs,
+                "players": players,
+                "uniqueHolders": int(extra.get("uniqueHolders") or 0),
+                "flips": flips,
+            }
+        )
+        mode_runs[mode] = mode_runs.get(mode, 0) + runs
+        mode_flips[mode] = mode_flips.get(mode, 0) + flips
+
+    # Explorer-only boards still appear when the runs archive is missing a shard.
+    for category, extra in board_metrics.items():
+        if category in seen_categories:
+            continue
+        if not _category_matches_board_filters(category, filters, ce):
+            continue
+        mode = dm.parse_category_parts(category).get("game_mode") or "?"
+        flips = int(extra.get("flips") or 0)
+        boards.append(
+            {
+                "label": dm.format_category_key(category, with_icons=False),
+                "category": category,
+                "mode": mode,
+                "runs": 0,
+                "players": 0,
+                "uniqueHolders": int(extra.get("uniqueHolders") or 0),
+                "flips": flips,
+            }
+        )
+        mode_flips[mode] = mode_flips.get(mode, 0) + flips
+
+    modes: List[Dict[str, Any]] = []
+    if not setting_filters:
+        mode_names = set(mode_runs) | set(mode_flips)
+        if activity:
+            mode_names |= set((activity.get("modes") or {}))
+        for mode in mode_names:
+            if filters.get("mode") and mode != filters["mode"]:
+                continue
+            if not dm.category_allowed_for_ce_display(
+                f"1 Apple|Normal|Standard|{mode}|25 Apples", ce
+            ):
+                continue
+            archive_mode = ((activity or {}).get("modes") or {}).get(mode) or {}
+            # Mode distinct players are a union across boards, so use archive mode
+            # totals unless a setting filter narrowed the board list.
+            modes.append(
+                {
+                    "label": mode,
+                    "runs": int(archive_mode.get("runs") or mode_runs.get(mode, 0)),
+                    "players": int(archive_mode.get("players") or 0),
+                    "uniqueHolders": 0,
+                    "flips": mode_flips.get(mode, 0),
+                }
+            )
+
+    sort_key = _popular_sort_key(kind, bool(activity))
+    boards.sort(key=sort_key)
+    modes.sort(key=sort_key)
+    limit = _popular_limit(args.get("limit"))
+    latest = ((explorer or {}).get("meta") or {}).get("dateRange") or {}
+    when = latest.get("latest") or (activity or {}).get("lastUpdated") or "current"
+    metric = (
+        "WR flips (times the #1 time changed), then submitted runs"
+        if kind == "contested"
+        else "submitted runs, then distinct players"
+    )
+    lines = [
+        f"FastSnakeStats category popularity ({when}, filter: {_ce_scope_label(ce)})",
+        (
+            "Metrics: submitted runs and distinct players from the public FastSnakeStats "
+            "runs archive; unique WR holders and WR flips from the statistics explorer. "
+            "Unique WR holders are people who have held the world record, not everyone who played."
+        ),
+        f"Ranked by {metric}.",
+    ]
+    if activity:
+        total_runs = sum(row["runs"] for row in boards)
+        lines.append(
+            f"Archive totals in this filter: {total_runs} submitted runs across {len(boards)} boards."
+        )
+        if activity.get("missingShards"):
+            lines.append(f"Note: {activity['missingShards']} archive shards were unavailable.")
+    else:
+        lines.append("Submitted-run archive counts unavailable; ranking uses explorer WR metrics.")
+
+    heatmap = (explorer or {}).get("activityHeatmap") or []
+    if heatmap and kind == "activity":
+        recent = heatmap[-14:]
+        lines.append(
+            "Recent site-wide WR activity (last 14 days): "
+            f"{sum(int(day.get('flips') or 0) for day in recent)} flips, "
+            f"{sum(int(day.get('newWrs') or 0) for day in recent)} new WR times."
+        )
+
+    filter_bits = [value for value in filters.values() if value]
+    if filter_bits:
+        lines.append("Board filters: " + ", ".join(filter_bits))
+
+    show_modes = bool(modes)
+    if show_modes:
+        lines.append("Modes:")
+        shown_modes = modes[:limit]
+        for index, row in enumerate(shown_modes, 1):
+            if row["players"]:
+                lines.append(
+                    f"{index}. {row['label']} — {row['runs']} submitted runs, "
+                    f"{row['players']} distinct players, {row['flips']} WR flips"
+                )
+            else:
+                lines.append(
+                    f"{index}. {row['label']} — {row['runs']} submitted runs, {row['flips']} WR flips"
+                )
+        leftover = len(modes) - len(shown_modes)
+        if leftover:
+            lines.append(f"... {leftover} more modes")
+
+    lines.append("Boards:")
+    shown_boards = boards[:limit]
+    if not shown_boards:
+        lines.append("No categories for those filters.")
+    for index, row in enumerate(shown_boards, 1):
+        lines.append(_format_popular_row(index, row, board=True))
+    leftover = len(boards) - len(shown_boards)
+    if leftover:
+        lines.append(f"... {leftover} more boards")
+    lines.append(f"Source: {FSS_SITE}")
+    return _trim("\n".join(lines))
+
+
 async def _stats_async(args: Dict[str, Any]) -> str:
     kind = str(args.get("kind") or "rankings").strip().lower()
     if kind in ("leaderboard", "leaderboards", "lb", "table"):
         return await _leaderboard_async(args)
+    if kind in POPULAR_KINDS:
+        return await _popular_async(args)
     if kind in ("rankings", "ranking", "stats", "overall", ""):
         return await _rankings_async(args)
-    return "fss_stats error: kind must be rankings or leaderboard"
+    return "fss_stats error: kind must be rankings, leaderboard, or popular"
 
 
 def fss_player(player: str, date: Optional[str] = None, ce_display: Optional[str] = None) -> str:
@@ -681,7 +964,9 @@ def fss_record(
 
 def fss_stats(**kwargs: Any) -> str:
     try:
-        return _run_coro(_stats_async(kwargs))
+        kind = str(kwargs.get("kind") or "rankings").strip().lower()
+        timeout = ACTIVITY_TIMEOUT if kind in POPULAR_KINDS else FSS_TIMEOUT
+        return _run_coro(_stats_async(kwargs), timeout=timeout)
     except Exception as exc:
         return f"fss_stats error: {type(exc).__name__}"
 
