@@ -29,7 +29,7 @@ from chat.fss_tools import (
     fss_unheld,
 )
 from chat.player_match import resolve_player_token
-from chat.snake_wiki import snake_wiki
+from chat.snake_wiki import ground_wiki_citations, snake_wiki
 
 # Parsed by the previous updater. Do not rename or reformat this assignment.
 OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "qwen3:0.6b")
@@ -86,7 +86,9 @@ FSS_RECENT_RETRY_REMINDER = (
 )
 WIKI_RETRY_REMINDER = (
     "That draft is unverified. Call snake_wiki now for the Google Snake mechanic or mod. "
-    "Answer only from the wiki result."
+    "Answer only from the wiki result and the verified modes cheat sheet. "
+    "CE means Category Extensions, never Custom Event or Community Edition. "
+    "If snake_wiki says no matching wiki page, do not cite a wiki URL and do not invent mechanics."
 )
 FSS_UNVERIFIED_REPLY = (
     "I couldn't verify that FastSnakeStats lookup just now, so I won't guess a world record. "
@@ -521,8 +523,10 @@ TOOLS = [
         "function": {
             "name": "snake_wiki",
             "description": (
-                "Google Snake Fandom wiki and DarkSnakeGang mod lookup. "
-                "Use for mode mechanics, coils, PuddingMod, MoreMenu, Level Editor, Mouse Mod, Mod Loader."
+                "Google Snake wiki plus verified DarkSnakeGang mode notes. "
+                "CE means Category Extensions, never Custom Event. "
+                "Cite a Source URL only if that page is about the query. "
+                "If the result says no matching wiki page, do not invent mechanics."
             ),
             "parameters": {
                 "type": "object",
@@ -1554,10 +1558,14 @@ def _clean_reply(text: str) -> str:
 
 
 def _source_urls(chunks: List[str], answer: str) -> List[str]:
+    blob = "\n".join(chunks or [])
+    no_wiki_page = "no matching wiki page found" in blob.lower()
     found = []
     for chunk in chunks:
         for match in _URL_RE.findall(chunk or ""):
             url = match.rstrip(".,);]")
+            if no_wiki_page and "google-snake.fandom.com" in url.lower():
+                continue
             if url not in found and url not in answer:
                 found.append(url)
             if len(found) >= 5:
@@ -1566,6 +1574,7 @@ def _source_urls(chunks: List[str], answer: str) -> List[str]:
 
 
 def _with_sources(answer: str, chunks: List[str]) -> str:
+    answer = ground_wiki_citations(answer, chunks)
     urls = _source_urls(chunks, answer)
     if not urls:
         return answer[:REPLY_LIMIT]

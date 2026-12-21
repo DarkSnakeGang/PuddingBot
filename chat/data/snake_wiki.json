@@ -228,9 +228,51 @@
     },
     {
       "title": "Remix CE Modes",
-      "aliases": ["remix", "remixmod", "burger", "cat", "mexico", "bomb mode", "temp wall", "ghost", "ce"],
-      "url": "https://github.com/DarkSnakeGang/GoogleSnakeRemix",
-      "text": "RemixMod adds CE modes Chess, Candy, Burger, Cat, Mexico, Bomb, Temp Wall, and Ghost. Burger fruit ages into poison. Cat banks lives. Mexico is Portal with a north/south split. Bomb CE is a mode, distinct from Bomb fruit count. FastSnakeStats tracks these as CE boards."
+      "aliases": ["remix", "remixmod", "ce", "category extensions", "category extension"],
+      "url": "https://github.com/DarkSnakeGang/FastSnakeStats/blob/main/ce-modes.js",
+      "text": "CE means Category Extensions: the speedrun.com game snake_game_ce and the FastSnakeStats boards for RemixMod levels. CE does not mean Custom Event or Community Edition. RemixMod (Yarmiplay, built on More Pudding Mod) adds 8 Category Extensions modes: Chess, Candy, Burger, Cat, Mexico, Bomb, Temp Wall, and Ghost. Ghost's Remix source name is Fear; Fear is not a ninth mode. Slot Machine is a Remix mode and is not a Category Extensions board. Bomb mode is not the Bomb fruit count. The Fandom wiki has no pages for several of these modes; use the verified mode notes and do not invent mechanics."
+    },
+    {
+      "title": "Ghost Mode",
+      "aliases": ["ghost", "ghost mode", "fear", "fear mode"],
+      "url": "https://github.com/DarkSnakeGang/GoogleSnakeRemix/blob/main/src/FearInit.js",
+      "text": "Ghost mode is a RemixMod Category Extensions mode. FastSnakeStats and speedrun.com call it Ghost (ghost icon, level Ghost Mode (Modded)). The Remix source implements it as Fear mode in src/FearInit.js; Fear and Ghost are the same mode. The snake stays fully visible. Ghost mode does not turn the snake invisible or transparent. Fruit is laid out in Poison-style pairs. The bad twin is drawn as a ghost sprite instead of a poison skull, and eating it does not score or grow the snake. Each ghost places Arrow-mode arrows on the open adjacent tiles, skipping corners, walls, and occupied cells. Stepping on a ghost's arrow removes that ghost and starts a timer of half a Burger fruit timer (width+height-7, plus snake length until half the board, then minus the overshoot), counted in moves. Entering the ghost itself removes it and uses twice that duration. While the timer runs, edible fruit also emit arrows, and the timer counts down as the head moves. Stepping on an edible fruit's arrow ends the timer. Going against an arrow crashes, same as Arrow mode. If an arrow and a fruit share a cell, the arrow wins. Ghosts are kept matched to the number of edible fruit: at most one new ghost per eat, and Dice, Bomb count, and Tally refill ghosts as a wave. Winged and Magnet do not place arrows on ghosts. You win when no fruit is left."
+    },
+    {
+      "title": "Burger Mode",
+      "aliases": ["burger", "burger mode"],
+      "url": "https://github.com/DarkSnakeGang/GoogleSnakeRemix/blob/main/src/BurgerInit.js",
+      "text": "Burger Mode is a RemixMod Category Extensions mode. Every fresh fruit gets a timer of width+height-7, plus snake length while length is at most half the board, then minus the overshoot after that. The fruit greys out as it ages, then becomes a skull poison that keeps its own timer. Eating a fresh fruit does not clear existing poisons. Eating a poison does not score or grow the snake and costs control like native Poison mode. A poison disappears when its timer hits zero. Late game (body length >= width*height-5) fresh fruit never spawns on the head's four neighbours. You win only once no fresh fruit remains and no legal spawn is left."
+    },
+    {
+      "title": "Cat Mode",
+      "aliases": ["cat", "cat mode"],
+      "url": "https://github.com/DarkSnakeGang/GoogleSnakeRemix/blob/main/src/CatInit.js",
+      "text": "Cat Mode is a RemixMod Category Extensions mode with nine lives. Bank +1 life every 5 apples, cap 9. A fatal hit spends a life and grants temporary Peaceful for ceil((score + 3) / 2) ticks. During that grace the snake is drawn at 75% opacity. It is not invisible, and eating fruit does not turn the snake transparent. Game over happens only with 0 lives and no grace left."
+    },
+    {
+      "title": "Mexico Mode",
+      "aliases": ["mexico", "mexico mode"],
+      "url": "https://github.com/DarkSnakeGang/GoogleSnakeRemix/blob/main/src/MexicoInit.js",
+      "text": "Mexico Mode is a RemixMod Category Extensions mode. It uses Portal physics with a hard north/south split: each fruit pair is one apple in the top half and one in the bottom. After the first apple, the middle row fills with walls once. There are no ongoing Wall Mode spawns. If a required half cannot spawn, you win."
+    },
+    {
+      "title": "Bomb Mode",
+      "aliases": ["bomb mode", "bomb fruit", "bomb fruit mode", "bomb ce"],
+      "url": "https://github.com/DarkSnakeGang/GoogleSnakeRemix/blob/main/src/BombFruitInit.js",
+      "text": "Bomb Mode is a RemixMod Category Extensions mode (Remix source name Bomb Fruit). It is not the Bomb fruit-count setting. Each fruit places a mine-style zone on its cell. The zone stays on that cell when the fruit is eaten or moves. Entering the zone cell or a Chebyshev-distance-1 neighbour arms a 4-tick fuse. When the fuse hits 0, standing on the zone cell disarms it with no kill; otherwise the zone detonates, and the head dies Minesweeper-style if it is on a neighbouring cell. New fruit uses Shield's spawn radius and does not draw Shield bars. You win when the board is empty because a needed spawn cannot be placed."
+    },
+    {
+      "title": "Temp Wall Mode",
+      "aliases": ["temp wall", "tempwall", "temp walls", "temporary wall"],
+      "url": "https://github.com/DarkSnakeGang/GoogleSnakeRemix/blob/main/src/TempWallsInit.js",
+      "text": "Temp Wall is a RemixMod Category Extensions mode (Remix source name Temp Walls). Each apple plants up to 2 temporary walls, at least taxicab 6 from the head, and not on occupied cells. Each wall lasts 35 moves and fades over its last 5 moves. Hitting one kills. This is not Wall Mode: walls do not follow Wall Mode's every-odd-apple spawn rules. You win when no fruit remains."
+    },
+    {
+      "title": "Slot Machine Mode",
+      "aliases": ["slot machine", "slot", "slots"],
+      "url": "https://github.com/DarkSnakeGang/GoogleSnakeRemix/blob/main/src/SlotMachineInit.js",
+      "text": "Slot Machine is a RemixMod mode. It is not one of the 8 Category Extensions boards. Those boards are Chess, Candy, Burger, Cat, Mexico, Bomb, Temp Wall, and Ghost. FastSnakeStats does not track Slot Machine as a CE level. Do not invent Slot Machine mechanics that are not in this note."
     },
     {
       "title": "Dice Mod",
