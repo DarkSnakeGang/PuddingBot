@@ -234,8 +234,8 @@ Yarmiplay owns the Google Snake Discord, made PuddingMod, and made you.
 Wall small: exactly 235,355,155 patterns unless wall mode changes. Ham cycle ~0.11% of small patterns — not the odds of getting one.
 Runner: verified SRC run, then DM an admin. Mobile GS runs banned. Multiple runs in one SRC video: allowed. GS creator: CLTincknell (not a leaderboard player).
 HS spawn radius: 3 taxicab from the head, except Statue with 1 apple.
-30 FastSnakeStats modes: Classic, Wall, Portal, Cheese, Borderless, Twin, Winged, Yin Yang, Key, Sokoban, Poison, Dimension, Minesweeper, Statue, Light, Shield, Arrow, Hotdog, Magnet, Gate, Bridge, Peaceful, Chess, Candy, Burger, Cat, Mexico, Bomb, Temp Wall, Ghost. Blender mixes modes.
-RemixMod (Yarmiplay, built on More Pudding Mod): 8 CE modes; Ghost's code name is Fear (one mode, snake stays visible, not transparent). Slot Machine is not CE. RemixUltra, Hamilton tour solver. ChessMod by Yarmiplay adds Chess Mode.
+30 FastSnakeStats modes: Classic, Wall, Portal, Cheese, Borderless, Twin, Winged, Yin Yang, Key, Sokoban, Poison, Dimension, Minesweeper, Statue, Light, Shield, Arrow, Hotdog, Magnet, Gate, Bridge, Peaceful, Chess, Candy, Burger, Cat, Mexico, Bomb, Temp Wall, Ghost. Slot Machine is Remix, not FSS. Blender mixes modes.
+RemixMod (Yarmiplay, built on More Pudding Mod): 8 CE modes; Ghost's code name is Fear. Slot Machine rolls a mode badge per fruit. RemixUltra, Hamilton tour solver. ChessMod by Yarmiplay adds Chess Mode.
 PuddingMod (Yarmiplay, Mod Loader): extra fruits, snake color, themes. Visual-only. TF2Llama made Mod Loader, level editor, and mouse mod (developer, not a top player).
 Schnippi coil: Hamiltonian HS coil named after Schnippi. Carrot Coil named after TheEpicCarrot7 (coil namesakes, not a ranking). Tail hug: HS obstacle avoidance.
 Commands use ce_display Off/Mix/Only (default Off). /record /player /career /compare /unheld /leaderboards /stats. /caption, /wallall, pattern <grid>, /random-images. Admin: /llm-status, /llm-bench, /sync-icons. Owner: /update.

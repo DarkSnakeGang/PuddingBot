@@ -80,7 +80,7 @@
       "title": "Minesweeper Mode",
       "aliases": ["minesweeper", "mines", "flags"],
       "url": "https://google-snake.fandom.com/wiki/Minesweeper_Mode",
-      "text": "Minesweeper spawns a flag after each fruit. Entering the flag radius starts a 4-tick fuse; remaining inside on the 4th tick kills. The flag tile itself kills immediately. Flags use spawn radius. Tail hug is the usual safe strategy."
+      "text": "Minesweeper spawns a flag after each fruit. Entering the flag radius starts a 3-tick fuse; remaining inside on the 3rd tick kills. The flag tile itself kills immediately. Flags use spawn radius. Tail hug is the usual safe strategy."
     },
     {
       "title": "Statue Mode",
@@ -260,7 +260,7 @@
       "title": "Bomb Mode",
       "aliases": ["bomb mode", "bomb fruit", "bomb fruit mode", "bomb ce"],
       "url": "https://github.com/DarkSnakeGang/GoogleSnakeRemix/blob/main/src/BombFruitInit.js",
-      "text": "Bomb Mode is a RemixMod Category Extensions mode (Remix source name Bomb Fruit). It is not the Bomb fruit-count setting. Each fruit places a mine-style zone on its cell. The zone stays on that cell when the fruit is eaten or moves. Entering the zone cell or a Chebyshev-distance-1 neighbour arms a 4-tick fuse. When the fuse hits 0, standing on the zone cell disarms it with no kill; otherwise the zone detonates, and the head dies Minesweeper-style if it is on a neighbouring cell. New fruit uses Shield's spawn radius and does not draw Shield bars. You win when the board is empty because a needed spawn cannot be placed."
+      "text": "Bomb Mode is a RemixMod Category Extensions mode (Remix source name Bomb Fruit). It is not the Bomb fruit-count setting. Each fruit has a 3×3 bomb zone around itself (the fruit cell plus Chebyshev-distance-1 neighbours). Entering that 3×3 zone arms a 4-tick fuse (BOMB_FRUIT_ARM_TICKS = 4). The fuse counts down each tick and detonates at 0 unless the head is on the center tile, which disarms the zone with no kill. An un-armed zone lingers briefly after the fruit moves or is eaten. New fruit uses Shield's spawn radius and does not draw Shield bars. You win when the board is empty because a needed spawn cannot be placed."
     },
     {
       "title": "Temp Wall Mode",
@@ -272,7 +272,7 @@
       "title": "Slot Machine Mode",
       "aliases": ["slot machine", "slot", "slots"],
       "url": "https://github.com/DarkSnakeGang/GoogleSnakeRemix/blob/main/src/SlotMachineInit.js",
-      "text": "Slot Machine is a RemixMod mode. It is not one of the 8 Category Extensions boards. Those boards are Chess, Candy, Burger, Cat, Mexico, Bomb, Temp Wall, and Ghost. FastSnakeStats does not track Slot Machine as a CE level. Do not invent Slot Machine mechanics that are not in this note."
+      "text": "Slot Machine is a RemixMod meta-mode implemented in src/SlotMachineInit.js. It is not one of the 8 Category Extensions boards and FastSnakeStats does not track it as a CE level. Each fruit is stamped with a mode badge drawn from a shuffled bag of enabled modes (vanilla boards plus Remix modes including Ghost/Fear; Classic and Blender are excluded). Eating a fruit applies that badge's mode until the next roll. Leftover hazards from earlier rolls, such as walls, mines, arrows, or bombs, can remain. Custom settings can choose which badges are in the pool. Yin Yang can pair with a second opposite-polarity badge."
     },
     {
       "title": "Dice Mod",
