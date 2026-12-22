@@ -29,6 +29,7 @@ from chat.fss_tools import (
     fss_unheld,
 )
 from chat.player_match import resolve_player_token
+from chat.mode_catalog import grounded_mode_reply, looks_like_mode_list_query
 from chat.snake_wiki import ground_wiki_citations, snake_wiki
 
 # Parsed by the previous updater. Do not rename or reformat this assignment.
@@ -45,7 +46,7 @@ RECENT_KIND_ALIASES = frozenset(
     {"recent", "recent-wrs", "recentwrs", "new", "new-wrs", "latest", "activity-wrs"}
 )
 _TURN = threading.local()
-REPLY_LIMIT = 3800
+REPLY_LIMIT = 8000
 CE_DISPLAY_PARAM = (
     "Mix=base+CE, No CE/Off=base only, CE/Only=CE only. Leaderboard filters, never categories."
 )
@@ -524,6 +525,7 @@ TOOLS = [
             "name": "snake_wiki",
             "description": (
                 "Google Snake wiki plus verified DarkSnakeGang mode notes. "
+                "For all 30 FastSnakeStats modes, query 'list all modes'. "
                 "CE means Category Extensions, never Custom Event. "
                 "Cite a Source URL only if that page is about the query. "
                 "If the result says no matching wiki page, do not invent mechanics."
@@ -1081,9 +1083,13 @@ def looks_like_wiki_query(text: str) -> bool:
     asks_meaning = bool(re.search(r"\b(?:what is|what's|whats|how does|explain)\b", lowered))
     if wiki_words:
         return True
+    if looks_like_mode_list_query(lowered):
+        return True
     if mode_hit and asks_meaning and not re.search(r"\b(?:wr|record|who has|holder)\b", lowered):
         return True
-    if re.search(r"\bmode\b", lowered) and asks_meaning:
+    if re.search(r"\bmodes?\b", lowered) and (
+        asks_meaning or re.search(r"\b(?:list|describe|description|each)\b", lowered)
+    ):
         return True
     return False
 
@@ -1541,6 +1547,25 @@ def _safe_unverified_reply(reply: str) -> str:
     return FSS_UNVERIFIED_REPLY
 
 
+def _clip_reply_on_boundary(text: str, limit: int) -> str:
+    """Shorten a reply on a newline or sentence boundary instead of mid-sentence."""
+    body = str(text or "")
+    cap = max(40, int(limit or REPLY_LIMIT))
+    if len(body) <= cap:
+        return body
+    window = body[: max(1, cap - 3)]
+    cut = window.rfind("\n")
+    if cut < 1:
+        sentence = max(window.rfind(". "), window.rfind("? "), window.rfind("! "))
+        cut = sentence + 1 if sentence >= 0 else window.rfind(" ")
+    if cut < 1:
+        cut = len(window)
+    clipped = window[:cut].rstrip()
+    if not clipped:
+        clipped = window.rstrip()
+    return clipped + "..."
+
+
 def _clean_reply(text: str) -> str:
     if not text:
         return ""
@@ -1577,14 +1602,14 @@ def _with_sources(answer: str, chunks: List[str]) -> str:
     answer = ground_wiki_citations(answer, chunks)
     urls = _source_urls(chunks, answer)
     if not urls:
-        return answer[:REPLY_LIMIT]
+        return _clip_reply_on_boundary(answer, REPLY_LIMIT) if len(answer) > REPLY_LIMIT else answer
     block = "Sources:\n" + "\n".join(f"- {url}" for url in urls)
     room = REPLY_LIMIT - len(block) - 2
     body = answer.strip()
     if room < 40:
         return block[:REPLY_LIMIT]
     if len(body) > room:
-        body = body[: room - 3].rstrip() + "..."
+        body = _clip_reply_on_boundary(body, room)
     return f"{body}\n\n{block}"
 
 
@@ -2009,6 +2034,9 @@ def _generate(messages: List[Dict[str, Any]], status_notify) -> str:
 
 def chat_with_gpt(messages: List[Dict[str, Any]], status_notify=None) -> str:
     """Answer one Discord turn. Tools run only when the model calls them."""
+    grounded = grounded_mode_reply(latest_user_text(messages))
+    if grounded:
+        return grounded
     waiting = llm_host.user_status_message()
     if waiting:
         return waiting

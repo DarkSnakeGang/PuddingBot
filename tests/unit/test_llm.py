@@ -535,12 +535,12 @@ def test_system_prompt_stays_compact_and_keeps_key_facts():
 
 def test_max_output_tokens_default_and_env(monkeypatch):
     monkeypatch.delenv("LLM_MAX_TOKENS", raising=False)
-    assert llm_host.DEFAULT_MAX_TOKENS == 320
-    assert llm_host.max_output_tokens() == 320
+    assert llm_host.DEFAULT_MAX_TOKENS == 1024
+    assert llm_host.max_output_tokens() == 1024
     monkeypatch.setenv("LLM_MAX_TOKENS", "128")
     assert llm_host.max_output_tokens() == 128
     monkeypatch.setenv("LLM_MAX_TOKENS", "nope")
-    assert llm_host.max_output_tokens() == 320
+    assert llm_host.max_output_tokens() == 1024
 
 
 def test_fetch_page_blocks_private_targets_and_strips_markup(monkeypatch):

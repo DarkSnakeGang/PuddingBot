@@ -53,6 +53,28 @@ def test_split_discord_content_breaks_long_replies_on_boundaries(monkeypatch):
     assert rebuilt.split() == text.split()
 
 
+def test_split_discord_content_keeps_mode_list_lines_intact(monkeypatch):
+    from chat.mode_catalog import FSS_MODE_ORDER, format_mode_list
+
+    main = _import_main(monkeypatch)
+    text = format_mode_list()
+    assert len(text) > 2000
+    chunks = main.split_discord_content(text)
+    assert len(chunks) > 1
+    assert all(len(chunk) <= main.DISCORD_CONTENT_LIMIT for chunk in chunks)
+    rebuilt = "\n".join(chunks)
+    for name in FSS_MODE_ORDER:
+        matching = [line for line in rebuilt.splitlines() if line.split(". ", 1)[-1].startswith(f"{name} —")]
+        assert matching, name
+        assert matching[0] in text
+    for chunk in chunks:
+        assert not chunk.endswith("The snake has")
+        last = chunk.splitlines()[-1]
+        assert last == last.rstrip()
+        if " — " in last:
+            assert last.endswith(".")
+
+
 def test_channel_answer_replies_to_the_addressed_message(monkeypatch):
     main = _import_main(monkeypatch)
     message = _Message()
