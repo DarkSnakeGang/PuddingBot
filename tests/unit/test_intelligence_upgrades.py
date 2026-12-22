@@ -92,6 +92,8 @@ def test_selective_capped_thinking_only_for_hard_questions():
     )
     assert casual["chat_template_kwargs"]["enable_thinking"] is False
     assert casual["thinking_budget_tokens"] == 0
+    assert casual["messages"][0]["content"] == "hi"
+    assert "/no_think" not in casual["messages"][0]["content"]
     hard = llm_host.build_chat_payload(
         [{"role": "user", "content": "compare A and B"}],
         None,
