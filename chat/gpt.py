@@ -525,7 +525,7 @@ TOOLS = [
             "name": "snake_wiki",
             "description": (
                 "Google Snake wiki plus verified DarkSnakeGang mode notes. "
-                "For all 30 FastSnakeStats modes, query 'list all modes'. "
+                "For all 30 FastSnakeStats modes plus Remix Slot Machine, query 'list all modes'. "
                 "CE means Category Extensions, never Custom Event. "
                 "Cite a Source URL only if that page is about the query. "
                 "If the result says no matching wiki page, do not invent mechanics."

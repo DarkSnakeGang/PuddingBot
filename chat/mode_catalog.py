@@ -1,8 +1,9 @@
-"""Verified one-line mechanics for the 30 FastSnakeStats modes.
+"""Verified one-line mechanics for FastSnakeStats boards and Remix Slot Machine.
 
-Vanilla modes follow the Google Snake Fandom wiki. Category Extensions modes
-follow DarkSnakeGang/GoogleSnakeRemix and the PR #26 verified notes. Blender is
-a mixer, not one of the 30 boards.
+Vanilla modes follow the Google Snake Fandom wiki, except Minesweeper's fuse is
+3 ticks. Category Extensions modes follow DarkSnakeGang/GoogleSnakeRemix.
+FastSnakeStats has 30 boards (22 vanilla + 8 CE). Slot Machine is a Remix
+meta-mode and is listed with those boards. Blender is a mixer, not a board.
 """
 
 from __future__ import annotations
@@ -44,7 +45,12 @@ FSS_MODE_ORDER: Tuple[str, ...] = (
     "Ghost",
 )
 
-# Concise Discord one-liners. Keep these short enough that a 30-item list
+# Remix trophy mode that is not a FastSnakeStats or Category Extensions board.
+REMIX_EXTRA_MODES: Tuple[str, ...] = ("Slot Machine",)
+
+CATALOG_MODE_ORDER: Tuple[str, ...] = FSS_MODE_ORDER + REMIX_EXTRA_MODES
+
+# Concise Discord one-liners. Keep these short enough that the full list
 # stays readable after Discord splits the reply on newlines.
 MODE_ONE_LINERS: Dict[str, str] = {
     "Classic": "Original mode: eat fruit, grow by one square, and fill the board.",
@@ -59,7 +65,7 @@ MODE_ONE_LINERS: Dict[str, str] = {
     "Sokoban": "Fruit is inside crates; push a crate onto its bullseye goal to open it.",
     "Poison": "A gray poison fruit does not score; eating it makes the snake turn randomly.",
     "Dimension": "Fruit and body split across two dimensions; eating swaps which side is solid.",
-    "Minesweeper": "Each fruit leaves a flag; stay in its radius for 4 ticks, or enter the flag, and you die.",
+    "Minesweeper": "Each fruit leaves a flag; stay in its radius for 3 ticks, or enter the flag, and you die.",
     "Statue": "Eating fruit turns the body into stone; leftover stone is a wall until it cracks.",
     "Light": "The board is dark except for light around the head and dimming light around fresh apples; eating refreshes and expands the head light, which shrinks over time.",
     "Shield": "Fruit is protected on 1 to 3 sides by unbreakable shields; eat from an open side, or eat an adjacent fruit that shares a shield.",
@@ -74,9 +80,10 @@ MODE_ONE_LINERS: Dict[str, str] = {
     "Burger": "Fruit ages on a timer, then becomes poison; eating poison does not score.",
     "Cat": "Nine lives: a fatal hit spends a life and grants temporary Peaceful at 75% opacity.",
     "Mexico": "Portal pairs split north/south; after the first apple the middle row fills with walls once.",
-    "Bomb": "Each fruit leaves a mine zone with a 4-tick fuse. This is not the Bomb fruit count.",
+    "Bomb": "Each fruit has a 3×3 bomb zone; entering it arms a 4-tick fuse that detonates unless you stand on the center to disarm. This is not the Bomb fruit count.",
     "Temp Wall": "Each apple plants up to 2 walls that last 35 moves. This is not Wall Mode.",
-    "Ghost": "Fear mode: ghost fruit are the bad half of a pair and place arrows; the snake stays visible.",
+    "Ghost": "Fear mode: ghost fruit are the inedible half of a Poison-style pair and leave Arrow-mode arrows behind.",
+    "Slot Machine": "Each fruit rolls a mode badge; eating it applies that mode, and leftover hazards can remain. Remix meta-mode, not a FastSnakeStats or CE board.",
 }
 
 MODE_ALIASES: Dict[str, Tuple[str, ...]] = {
@@ -110,6 +117,7 @@ MODE_ALIASES: Dict[str, Tuple[str, ...]] = {
     "Bomb": ("bomb mode", "bomb ce"),
     "Temp Wall": ("temp wall", "tempwall", "temp walls"),
     "Ghost": ("ghost", "fear"),
+    "Slot Machine": ("slot machine", "slots"),
 }
 
 # Phrases the Discord hallucination used. Tests reject these in grounded text.
@@ -143,7 +151,7 @@ _FSS_BLOCK_RE = re.compile(
 
 
 def catalog_names() -> List[str]:
-    return list(FSS_MODE_ORDER)
+    return list(CATALOG_MODE_ORDER)
 
 
 def one_liner(name: str) -> str:
@@ -151,12 +159,15 @@ def one_liner(name: str) -> str:
 
 
 def format_mode_list(*, numbered: bool = True) -> str:
-    """Full grounded list of all 30 FastSnakeStats modes."""
-    lines = ["Here are all 30 FastSnakeStats modes:"]
-    for index, name in enumerate(FSS_MODE_ORDER, start=1):
+    """Grounded list of the 30 FastSnakeStats modes plus Remix Slot Machine."""
+    lines = ["Here are all 30 FastSnakeStats modes, plus Remix Slot Machine:"]
+    for index, name in enumerate(CATALOG_MODE_ORDER, start=1):
         prefix = f"{index}. " if numbered else "- "
         lines.append(f"{prefix}{name} — {MODE_ONE_LINERS[name]}")
-    lines.append("Blender mixes two or more of these modes; it is not a 31st FastSnakeStats board.")
+    lines.append(
+        "Blender mixes modes; it is not a FastSnakeStats board. "
+        "Slot Machine is a Remix mode and is not a FastSnakeStats or Category Extensions board."
+    )
     return "\n".join(lines)
 
 
@@ -170,7 +181,7 @@ def format_mode_explain(name: str, detail: str = "") -> str:
 
 def format_catalog_tool_result() -> str:
     lines = [
-        "Verified FastSnakeStats mode catalog. Use these mechanics as the source of truth.",
+        "Verified mode catalog for FastSnakeStats boards and Remix Slot Machine. Use these mechanics as the source of truth.",
         "Do not invent mode descriptions.",
         format_mode_list(),
     ]
@@ -244,4 +255,8 @@ def grounded_mode_reply(text: str, details: Optional[Dict[str, str]] = None) -> 
 
 
 def catalog_covers_all_fss_modes(names: Sequence[str]) -> bool:
-    return tuple(names) == FSS_MODE_ORDER and set(MODE_ONE_LINERS) == set(FSS_MODE_ORDER)
+    return (
+        tuple(names) == FSS_MODE_ORDER
+        and set(FSS_MODE_ORDER).issubset(MODE_ONE_LINERS)
+        and set(MODE_ONE_LINERS) == set(CATALOG_MODE_ORDER)
+    )
