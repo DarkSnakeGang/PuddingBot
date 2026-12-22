@@ -299,7 +299,12 @@ DISCORD_CHUNK_LIMIT = 1900
 
 
 def split_discord_content(text: str, limit: int = DISCORD_CHUNK_LIMIT) -> List[str]:
-    """Split a long reply on line/word boundaries so each Discord message stays under the cap."""
+    """Split a long reply on newline boundaries so each Discord message stays under the cap.
+
+    Discord rejects content over 2,000 characters. Prefer the last newline in the
+    window so numbered lists never break mid-sentence. If a single line is longer
+    than the cap, fall back to a sentence or word boundary.
+    """
     body = str(text or "")
     if not body:
         return []
@@ -312,10 +317,12 @@ def split_discord_content(text: str, limit: int = DISCORD_CHUNK_LIMIT) -> List[s
         if len(remaining) <= cap:
             chunks.append(remaining)
             break
-        cut = remaining.rfind("\n", 0, cap)
-        if cut < cap // 2:
-            cut = remaining.rfind(" ", 0, cap)
-        if cut < cap // 2:
+        window = remaining[:cap]
+        cut = window.rfind("\n")
+        if cut < 1:
+            sentence = max(window.rfind(". "), window.rfind("? "), window.rfind("! "))
+            cut = sentence + 1 if sentence >= 0 else window.rfind(" ")
+        if cut < 1:
             cut = cap
         piece = remaining[:cut].rstrip()
         if not piece:

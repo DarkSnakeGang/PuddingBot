@@ -134,7 +134,7 @@
       "title": "Peaceful Mode",
       "aliases": ["peaceful", "pacifist"],
       "url": "https://google-snake.fandom.com/wiki/Peaceful_Mode",
-      "text": "Peaceful Mode cannot die. Hitting the border wraps to the other side. The run ends when the board is filled: 87 Small, 252 Standard, 501 Large."
+      "text": "Peaceful Mode cannot die. The snake can pass through itself, and hitting the border wraps to the other side. The run ends when the board is filled: 87 Small, 252 Standard, 501 Large."
     },
     {
       "title": "Blender Mode",

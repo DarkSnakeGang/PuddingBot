@@ -16,6 +16,13 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import requests
 
+from chat.mode_catalog import (
+    format_catalog_tool_result,
+    looks_like_mode_list_query,
+    named_modes_in_query,
+    one_liner,
+)
+
 WIKI_HOST = "https://google-snake.fandom.com"
 WIKI_API = f"{WIKI_HOST}/api.php"
 USER_AGENT = "PuddingBot/1.0 (+https://github.com/DarkSnakeGang/PuddingBot)"
@@ -340,6 +347,12 @@ def snake_wiki(query: str = "", title: str = "", http_get=None, live: bool = Tru
     topic = re.sub(r"\s+", " ", str(query or title or "").strip())[:200]
     if not topic:
         return "snake_wiki error: missing query"
+    if looks_like_mode_list_query(topic) or topic.lower() in {
+        "list all modes",
+        "all modes",
+        "fastsnakestats modes",
+    }:
+        return format_catalog_tool_result()
     cache_key = topic.lower()
     cached = _cache_get(cache_key)
     if cached:
@@ -365,6 +378,9 @@ def snake_wiki(query: str = "", title: str = "", http_get=None, live: bool = Tru
             articles = articles[:MAX_LIVE_HITS]
             if articles:
                 result = format_articles(articles, source="live google-snake.fandom.com")
+                named = named_modes_in_query(topic)
+                if len(named) == 1:
+                    result = f"{named[0]} — {one_liner(named[0])}\n{result}"
                 _cache_put(cache_key, result)
                 return result
             if titles:
@@ -382,6 +398,9 @@ def snake_wiki(query: str = "", title: str = "", http_get=None, live: bool = Tru
         else:
             suffix = " Using the bundled wiki index."
         result = format_articles(local, source="local index") + suffix
+        named = named_modes_in_query(topic)
+        if len(named) == 1:
+            result = f"{named[0]} — {one_liner(named[0])}\n{result}"
         _cache_put(cache_key, result)
         return result
     if live_error:

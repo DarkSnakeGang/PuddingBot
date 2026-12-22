@@ -343,6 +343,7 @@ def test_tool_first_prompt_and_wiki_query_detection():
     assert "mode" in stats["function"]["parameters"]["properties"]
     assert gpt.looks_like_wiki_query("what is portal mode?")
     assert gpt.looks_like_wiki_query("how does puddingmod work?")
+    assert gpt.looks_like_wiki_query("list all modes and provide a one-line description for each")
     assert not gpt.looks_like_wiki_query("who has wall 25?")
     assert gpt.looks_like_fss_query("any new WRs this week?")
     source = Path(gpt.__file__).read_text(encoding="utf-8")
