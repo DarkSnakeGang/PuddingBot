@@ -185,7 +185,7 @@ REQUIRED_MODE_FACTS = {
     "Cheese": ("hole", "pass through itself"),
     "Borderless": ("wraps",),
     "Twin": ("head and tail swap",),
-    "Winged": ("bounce", "wings"),
+    "Winged": ("bounce",),
     "Yin Yang": ("mirrors",),
     "Key": ("gold key", "keyhole"),
     "Sokoban": ("crates", "bullseye"),
@@ -229,6 +229,7 @@ def test_all_thirty_fastsnakestats_modes_have_verified_one_liners():
     assert "replaces apples" not in cheese
     winged = MODE_ONE_LINERS["Winged"].lower()
     assert "fly over" not in winged
+    assert "wings" not in winged
     dimension = MODE_ONE_LINERS["Dimension"].lower()
     assert "wall layout" not in dimension
     statue = MODE_ONE_LINERS["Statue"].lower()
@@ -249,7 +250,8 @@ def test_list_all_modes_query_returns_the_grounded_catalog():
     clear_wiki_cache()
     wiki = snake_wiki(query, live=False)
     assert "Cheese — Every other body segment is a hole" in wiki
-    assert "Winged — Fruit have wings and bounce" in wiki
+    assert "Winged — Fruit bounce around the board" in wiki
+    assert "wings" not in wiki.lower()
     assert "do not invent" in wiki.lower()
 
     chat = chat_with_gpt([{"role": "user", "content": query}])
@@ -259,3 +261,4 @@ def test_list_all_modes_query_returns_the_grounded_catalog():
     winged = grounded_mode_reply("explain winged mode")
     assert "bounce" in winged.lower()
     assert "fly over obstacles" not in winged.lower()
+    assert "wings" not in winged.lower()

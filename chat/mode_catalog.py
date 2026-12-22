@@ -53,7 +53,7 @@ MODE_ONE_LINERS: Dict[str, str] = {
     "Cheese": "Every other body segment is a hole, so the snake can pass through itself.",
     "Borderless": "The outer wall is gone; the board wraps and the camera follows the snake.",
     "Twin": "After each fruit, head and tail swap; the new head faces the old tail's direction.",
-    "Winged": "Fruit have wings and bounce around the board off walls, the snake, and obstacles.",
+    "Winged": "Fruit bounce around the board off walls, the snake, and obstacles.",
     "Yin Yang": "A second snake mirrors every move; hitting it, a wall, or yourself kills.",
     "Key": "Eat the gold key first; matching keyhole tiles act as walls until unlocked.",
     "Sokoban": "Fruit is inside crates; push a crate onto its bullseye goal to open it.",
