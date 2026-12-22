@@ -193,8 +193,8 @@ REQUIRED_MODE_FACTS = {
     "Dimension": ("two dimensions", "solid"),
     "Minesweeper": ("flag", "4 ticks"),
     "Statue": ("stone", "cracks"),
-    "Light": ("dark", "light"),
-    "Shield": ("shields",),
+    "Light": ("dark", "fresh apples", "refreshes", "shrinks"),
+    "Shield": ("unbreakable", "open side", "adjacent"),
     "Arrow": ("arrow", "crashes"),
     "Hotdog": ("two immediate turns",),
     "Magnet": ("pulled toward the head",),
@@ -234,6 +234,15 @@ def test_all_thirty_fastsnakestats_modes_have_verified_one_liners():
     assert "wall layout" not in dimension
     statue = MODE_ONE_LINERS["Statue"].lower()
     assert "static obstacle" not in statue
+    light = MODE_ONE_LINERS["Light"].lower()
+    assert "fresh apples" in light
+    assert "refreshes" in light
+    shield = MODE_ONE_LINERS["Shield"].lower()
+    assert "unbreakable" in shield
+    assert "open side" in shield
+    assert "adjacent" in shield
+    assert "must be broken" not in shield
+    assert "can be broken" not in shield
     assert "never invent mechanics" in SYSTEM_PROMPT
 
 
@@ -243,7 +252,8 @@ def test_list_all_modes_query_returns_the_grounded_catalog():
     reply = grounded_mode_reply(query)
     assert reply == format_mode_list()
     assert reply.startswith("Here are all 30 FastSnakeStats modes:")
-    assert "16. Shield — Fruit is protected by 1 to 3 shields" in reply
+    assert "16. Shield — Fruit is protected on 1 to 3 sides by unbreakable shields" in reply
+    assert "must be broken" not in reply.lower()
     assert "30. Ghost — Fear mode:" in reply
     assert "The snake has" not in reply
 
@@ -262,3 +272,28 @@ def test_list_all_modes_query_returns_the_grounded_catalog():
     assert "bounce" in winged.lower()
     assert "fly over obstacles" not in winged.lower()
     assert "wings" not in winged.lower()
+
+    light = grounded_mode_reply("explain light mode")
+    assert "dark" in light.lower()
+    assert "fresh apples" in light.lower()
+    assert "refreshes" in light.lower()
+    assert "shrinks" in light.lower()
+
+    shield = grounded_mode_reply("explain shield mode")
+    assert "unbreakable" in shield.lower()
+    assert "open side" in shield.lower()
+    assert "adjacent" in shield.lower()
+    assert "must be broken" not in shield.lower()
+    assert "can be broken" not in shield.lower()
+
+    clear_wiki_cache()
+    light_wiki = search_local("Light mode")[0]["text"].lower()
+    assert "fresh apples" in light_wiki
+    assert "refreshes" in light_wiki
+    assert "shrinks over time" in light_wiki
+    shield_wiki = search_local("Shield mode")[0]["text"].lower()
+    assert "unbreakable" in shield_wiki
+    assert "open side" in shield_wiki
+    assert "adjacent fruits share a shield" in shield_wiki
+    assert "must be broken" not in shield_wiki
+    assert "can be broken" not in shield_wiki

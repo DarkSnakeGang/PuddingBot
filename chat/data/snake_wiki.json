@@ -92,13 +92,13 @@
       "title": "Light Mode",
       "aliases": ["light"],
       "url": "https://google-snake.fandom.com/wiki/Light_Mode",
-      "text": "Light Mode darkens most of the board. A small light radius stays around the head, grows after eating, then shrinks. Newly spawned fruit glow briefly, then fade."
+      "text": "Light Mode keeps the board dark except for a light around the snake's head and a dimming light around fresh apples. Eating apples refreshes and expands the light around the head; the light shrinks over time when the snake is not eating."
     },
     {
       "title": "Shield Mode",
       "aliases": ["shield", "shields"],
       "url": "https://google-snake.fandom.com/wiki/Shield_Mode",
-      "text": "Shield Mode surrounds fruit with 1 to 3 shields. Borders or the snake body can count as shields. Adjacent fruit can share a shield. Fruit uses spawn radius."
+      "text": "Shield Mode protects fruit on 1 to 3 sides with unbreakable shields. Shields cannot be broken. Eat the fruit from an open side, or eat an adjacent fruit next to it: adjacent fruits share a shield, so eating one removes that shared shield. Borders or the snake body can count as shields. Fruit uses spawn radius."
     },
     {
       "title": "Arrow Mode",

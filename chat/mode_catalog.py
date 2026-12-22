@@ -61,8 +61,8 @@ MODE_ONE_LINERS: Dict[str, str] = {
     "Dimension": "Fruit and body split across two dimensions; eating swaps which side is solid.",
     "Minesweeper": "Each fruit leaves a flag; stay in its radius for 4 ticks, or enter the flag, and you die.",
     "Statue": "Eating fruit turns the body into stone; leftover stone is a wall until it cracks.",
-    "Light": "Most of the board is dark; light around the head grows after eating, then shrinks.",
-    "Shield": "Fruit is protected by 1 to 3 shields that must be broken before it can be eaten.",
+    "Light": "The board is dark except for light around the head and dimming light around fresh apples; eating refreshes and expands the head light, which shrinks over time.",
+    "Shield": "Fruit is protected on 1 to 3 sides by unbreakable shields; eat from an open side, or eat an adjacent fruit that shares a shield.",
     "Arrow": "Tiles remember the last turn; riding the arrow repeats it, going against it crashes.",
     "Hotdog": "Walls spawn beside the body, so the snake cannot make two immediate turns.",
     "Magnet": "Fruit is pulled toward the head and stops if blocked by the body or obstacles.",
@@ -121,6 +121,8 @@ HALLUCINATED_MODE_CLAIMS: Tuple[str, ...] = (
     "the board shifts between dimensions",
     "altering wall layouts",
     "a static obstacle blocks part of the board",
+    "shields that must be broken",
+    "must be broken before it can be eaten",
 )
 
 _MODE_LIST_RE = re.compile(
