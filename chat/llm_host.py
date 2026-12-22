@@ -1187,7 +1187,7 @@ def server_command(binary: Path, model: Path, port: int, threads: int, ctx: int,
     thinking = effort != "off"
     iq = uses_iq_sampling(model)
     # Keep reasoning available so a later request can enable a short capped think.
-    # Casual payloads still send enable_thinking=false and /no_think.
+    # Casual payloads disable thinking with chat_template_kwargs.enable_thinking=false.
     command = [
         str(binary),
         "-m",
@@ -1248,15 +1248,9 @@ def build_chat_payload(
 ) -> Dict[str, Any]:
     use_thinking = effort != "off" if thinking is None else bool(thinking)
     budget = thinking_budget() if thinking_budget_tokens is None else int(thinking_budget_tokens)
+    # llama-server applies Qwen3's enable_thinking template kwarg. Do not append
+    # /no_think to user content: the official template leaves that token visible.
     copied = [dict(message) for message in messages]
-    if not use_thinking:
-        for index in range(len(copied) - 1, -1, -1):
-            if copied[index].get("role") != "user":
-                continue
-            content = copied[index].get("content")
-            if isinstance(content, str) and "/no_think" not in content:
-                copied[index]["content"] = content.rstrip() + " /no_think"
-            break
     payload: Dict[str, Any] = {
         "model": MODEL_ALIAS,
         "messages": copied,
@@ -1436,7 +1430,9 @@ def warmup_kv_cache(timeout: Optional[int] = None) -> None:
     except LLMError as exc:
         if exc.status_code == 400 and "chat_template_kwargs" in payload:
             retry = dict(payload)
-            retry.pop("chat_template_kwargs", None)
+            kwargs = retry.pop("chat_template_kwargs", None) or {}
+            if kwargs.get("enable_thinking") is False:
+                retry["reasoning_effort"] = "none"
             _post_chat(retry, wait, record_timing=False)
             return
         raise
@@ -1498,7 +1494,9 @@ def chat_completion(
     except LLMError as exc:
         if exc.status_code == 400 and "chat_template_kwargs" in payload:
             payload = dict(payload)
-            payload.pop("chat_template_kwargs", None)
+            kwargs = payload.pop("chat_template_kwargs", None) or {}
+            if kwargs.get("enable_thinking") is False:
+                payload["reasoning_effort"] = "none"
             return _post_chat(payload, timeout)
         raise
 

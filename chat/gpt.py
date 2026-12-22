@@ -1014,6 +1014,8 @@ _STANDALONE_ROLE_LINE_RE = re.compile(
 _URL_RE = re.compile(r"https?://[^\s<>\]\)\"']+")
 _THINK_BLOCK_RE = re.compile(r"<think>.*?</think>", re.IGNORECASE | re.DOTALL)
 _THINK_OPEN_RE = re.compile(r"<think>.*", re.IGNORECASE | re.DOTALL)
+# Qwen3 soft-switch tokens. Match only the control words, not "thinking".
+_THINK_SWITCH_RE = re.compile(r"(?<![\w/])/(?:no_)?think(?!\w)", re.IGNORECASE)
 
 
 def strip_thinking(text: str) -> str:
@@ -1022,6 +1024,11 @@ def strip_thinking(text: str) -> str:
     cleaned = _THINK_BLOCK_RE.sub("", text)
     cleaned = _THINK_OPEN_RE.sub("", cleaned)
     cleaned = cleaned.replace("</think>", "").replace("<think>", "")
+    without_switch = _THINK_SWITCH_RE.sub("", cleaned)
+    if without_switch != cleaned:
+        cleaned = re.sub(r"[ \t]{2,}", " ", without_switch)
+        cleaned = re.sub(r" +([.,!?;:])", r"\1", cleaned)
+        cleaned = re.sub(r"[ \t]+\n", "\n", cleaned)
     return cleaned.strip()
 
 
@@ -1037,7 +1044,7 @@ def latest_user_text(messages: List[Dict[str, Any]]) -> str:
             continue
         content = message.get("content")
         if isinstance(content, str):
-            text = content.replace("/no_think", "").strip()
+            text = content.strip()
             match = _CURRENT_MESSAGE_RE.search(text)
             if match:
                 return match.group(1).strip()

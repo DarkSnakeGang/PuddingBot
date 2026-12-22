@@ -387,7 +387,9 @@ def test_chat_payload_disables_thinking_and_offers_tools():
     assert payload["presence_penalty"] == 0.5
     assert payload["cache_prompt"] is True
     assert payload["model"] == "qwen3"
-    assert payload["messages"][0]["content"].endswith("/no_think")
+    assert payload["messages"][0]["content"] == "hi"
+    assert "/no_think" not in payload["messages"][0]["content"]
+    assert "/think" not in payload["messages"][0]["content"]
     names = [tool["function"]["name"] for tool in payload["tools"]]
     assert names == [
         "web_search",
@@ -404,6 +406,21 @@ def test_chat_payload_disables_thinking_and_offers_tools():
     assert thinking["temperature"] == 1.0
     assert thinking["presence_penalty"] == 0.0
     assert thinking["cache_prompt"] is True
+    assert thinking["messages"][0]["content"] == "hi"
+    history = [
+        {"role": "system", "content": "You are PuddingBot."},
+        {"role": "user", "content": "hello"},
+        {"role": "assistant", "content": "Hi."},
+        {"role": "user", "content": "The snake has"},
+    ]
+    casual_history = llm_host.build_chat_payload(history, None, "off", 64, thinking=False)
+    assert [message["content"] for message in casual_history["messages"]] == [
+        "You are PuddingBot.",
+        "hello",
+        "Hi.",
+        "The snake has",
+    ]
+    assert history[-1]["content"] == "The snake has"
 
 
 def test_http_400_retries_without_template_kwargs(monkeypatch):
@@ -429,7 +446,10 @@ def test_http_400_retries_without_template_kwargs(monkeypatch):
     message = llm_host.chat_completion([{"role": "user", "content": "hi"}], tools=None, timeout=5)
     assert message["content"] == "ok"
     assert "chat_template_kwargs" in calls[0]
+    assert calls[0]["messages"][0]["content"] == "hi"
     assert "chat_template_kwargs" not in calls[1]
+    assert calls[1]["reasoning_effort"] == "none"
+    assert calls[1]["messages"][0]["content"] == "hi"
 
 
 def test_import_does_not_boot():
@@ -1276,6 +1296,28 @@ def test_thinking_tags_are_stripped_from_replies():
     assert gpt._clean_reply("<think>unclosed") == ""
 
 
+def test_think_control_tokens_are_stripped_from_replies_only():
+    leaked = 'I don\'t know what you mean by "The snake has /no_think." Could you clarify?'
+    cleaned = gpt._clean_reply(leaked)
+    assert "/no_think" not in cleaned
+    assert "/think" not in cleaned
+    assert "The snake has." in cleaned
+    assert gpt._clean_reply("Wall mode adds walls. /think") == "Wall mode adds walls."
+    assert gpt.strip_thinking("Ready /NO_THINK") == "Ready"
+    assert gpt._clean_reply("Keep thinking about apple routes.") == "Keep thinking about apple routes."
+    assert gpt._clean_reply("Use /thinking when you mean the word.") == "Use /thinking when you mean the word."
+    user_text = "what does /no_think mean?"
+    payload = llm_host.build_chat_payload(
+        [{"role": "user", "content": user_text}],
+        None,
+        "off",
+        64,
+        thinking=False,
+    )
+    assert payload["messages"][0]["content"] == user_text
+    assert gpt.latest_user_text([{"role": "user", "content": user_text}]) == user_text
+
+
 def test_reply_timeouts_are_generous_for_cpu(monkeypatch):
     monkeypatch.delenv("LLM_TIMEOUT", raising=False)
     monkeypatch.delenv("LLM_RETRY_TIMEOUT", raising=False)
@@ -1311,13 +1353,14 @@ def test_tool_loop_strips_thinking_before_discord(monkeypatch):
     def complete(messages, tools=None, timeout=None):
         return {
             "role": "assistant",
-            "content": "<think>I should search</think>The bot is ready.",
+            "content": "<think>I should search</think>The bot is ready. /no_think",
         }
 
     monkeypatch.setattr(llm_host, "chat_completion", complete)
     reply = gpt.chat_with_gpt([{"role": "user", "content": "who are you?"}])
     assert reply == "The bot is ready."
     assert "<think>" not in reply
+    assert "/no_think" not in reply
 
 
 def _timing_payload(**overrides):
@@ -2190,8 +2233,8 @@ def test_warmup_sends_real_prompt_tools_and_does_not_overwrite_timing(monkeypatc
     assert payload["chat_template_kwargs"]["enable_thinking"] is False
     assert payload["messages"][0] == clear_context()[0]
     assert payload["messages"][-1]["role"] == "user"
-    assert payload["messages"][-1]["content"].startswith("hi")
-    assert "/no_think" in payload["messages"][-1]["content"]
+    assert payload["messages"][-1]["content"] == "hi"
+    assert "/no_think" not in payload["messages"][-1]["content"]
     assert payload["tools"] == list(TOOLS)
     assert llm_host.get_last_timing() == before
     llm_host.clear_last_timing()
