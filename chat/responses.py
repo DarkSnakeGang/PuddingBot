@@ -5,7 +5,7 @@ import os
 import re
 import threading
 from collections import OrderedDict
-from typing import Optional
+from typing import Optional, Sequence
 
 POI_EMOJI_ID = os.getenv("POI_EMOJI_ID", "1362102081502318742")
 POI_EMOJI = f"<:poi:{POI_EMOJI_ID}>"
@@ -257,10 +257,101 @@ _history_locks: dict = {}
 _history_guard = threading.Lock()
 BOT_USER_ID = "1210325027023753307"
 _MENTION_RE = re.compile(rf"<@!?{BOT_USER_ID}>", re.IGNORECASE)
-REPLY_EXCERPT_CHARS = 700
+REPLY_EXCERPT_CHARS = 1400
 CHANNEL_CONTEXT_MESSAGES = 7
 CHANNEL_CONTEXT_CHARS = 900
 CHANNEL_MESSAGE_CHARS = 160
+_REPLY_QUERY_STOPWORDS = frozenset(
+    {
+        "a",
+        "about",
+        "also",
+        "an",
+        "and",
+        "are",
+        "awesome",
+        "be",
+        "been",
+        "but",
+        "can",
+        "cool",
+        "could",
+        "description",
+        "descriptions",
+        "did",
+        "do",
+        "does",
+        "explain",
+        "for",
+        "from",
+        "good",
+        "great",
+        "had",
+        "has",
+        "have",
+        "here",
+        "how",
+        "is",
+        "it",
+        "its",
+        "just",
+        "like",
+        "liked",
+        "love",
+        "me",
+        "mean",
+        "means",
+        "mode",
+        "modes",
+        "my",
+        "nice",
+        "no",
+        "not",
+        "of",
+        "ok",
+        "okay",
+        "on",
+        "or",
+        "please",
+        "really",
+        "said",
+        "say",
+        "so",
+        "tell",
+        "thank",
+        "thanks",
+        "that",
+        "the",
+        "their",
+        "them",
+        "then",
+        "there",
+        "these",
+        "they",
+        "this",
+        "those",
+        "to",
+        "too",
+        "very",
+        "was",
+        "we",
+        "were",
+        "what",
+        "when",
+        "where",
+        "which",
+        "who",
+        "why",
+        "will",
+        "with",
+        "would",
+        "yeah",
+        "yes",
+        "you",
+        "your",
+    }
+)
+_REPLY_TOKEN_RE = re.compile(r"[A-Za-z0-9]+")
 _SOURCES_BLOCK_RE = re.compile(
     r"(?:\n|\r\n)*Sources:\s*(?:\n|\r\n)(?:[ \t]*-?[ \t]*\S.*(?:\n|\r\n)?)+$",
     re.IGNORECASE,
@@ -294,6 +385,187 @@ def mentions_bot(text: str) -> bool:
     return bool(_MENTION_RE.search(text or ""))
 
 
+def _normalize_reply_body(content: str) -> str:
+    """Strip bot mentions and keep line breaks so numbered lists stay readable."""
+    text = _MENTION_RE.sub("", content or "")
+    lines = [re.sub(r"[ \t]+", " ", line).strip() for line in text.splitlines()]
+    cleaned = []
+    blank = False
+    for line in lines:
+        if not line:
+            if cleaned and not blank:
+                cleaned.append("")
+            blank = True
+            continue
+        cleaned.append(line)
+        blank = False
+    return "\n".join(cleaned).strip()
+
+
+def _reply_query_terms(query: Optional[str]) -> list:
+    """Keywords from the user's current reply, minus mentions and filler words."""
+    text = _MENTION_RE.sub(" ", query or "")
+    terms = []
+    seen = set()
+    for token in _REPLY_TOKEN_RE.findall(text.lower()):
+        if token in seen:
+            continue
+        if token.isdigit():
+            if token == "0":
+                continue
+        elif len(token) < 3 or token in _REPLY_QUERY_STOPWORDS:
+            continue
+        seen.add(token)
+        terms.append(token)
+    return terms
+
+
+def _line_matches_reply_terms(line: str, terms: Sequence[str]) -> bool:
+    lowered = (line or "").lower()
+    if not lowered or not terms:
+        return False
+    numbered = re.match(r"^(\d+)[.)]\s+", lowered)
+    for term in terms:
+        if term.isdigit():
+            if numbered and numbered.group(1) == term:
+                return True
+            if re.search(rf"(?<!\d){re.escape(term)}(?!\d)", lowered):
+                return True
+            continue
+        if re.search(rf"\b{re.escape(term)}\b", lowered):
+            return True
+    return False
+
+
+def _truncate_reply_start(body: str, cap: int) -> str:
+    """Keep the opening of a long reply, preferring a line or word boundary."""
+    if len(body) <= cap:
+        return body
+    budget = max(1, cap - 3)
+    cut = body[:budget]
+    newline = cut.rfind("\n")
+    if newline >= 40:
+        cut = cut[:newline]
+    else:
+        space = cut.rfind(" ")
+        if space >= 40:
+            cut = cut[:space]
+    return cut.rstrip() + "..."
+
+
+def _window_around_reply_term(body: str, terms: Sequence[str], cap: int) -> Optional[str]:
+    """Character window around the first keyword hit in a long single-line reply."""
+    lowered = body.lower()
+    hit_at = None
+    for term in terms:
+        if term.isdigit():
+            match = re.search(rf"(?<!\d){re.escape(term)}(?!\d)", lowered)
+        else:
+            match = re.search(rf"\b{re.escape(term)}\b", lowered)
+        if match and (hit_at is None or match.start() < hit_at):
+            hit_at = match.start()
+    if hit_at is None:
+        return None
+    if hit_at < cap - 3:
+        return None
+    opening_budget = min(240, max(60, cap // 5))
+    marker = "\n[...]\n"
+    remain = cap - opening_budget - len(marker)
+    if remain < 40:
+        opening_budget = max(40, cap // 6)
+        remain = cap - opening_budget - len(marker)
+    start = max(0, hit_at - remain // 3)
+    end = min(len(body), start + remain)
+    if end - start < remain:
+        start = max(0, end - remain)
+    opening = body[:opening_budget].rstrip()
+    window = body[start:end].strip()
+    excerpt = f"{opening}{marker}{window}"
+    if len(excerpt) > cap:
+        excerpt = excerpt[: cap - 3].rstrip() + "..."
+    return excerpt
+
+
+def excerpt_reply_body(
+    content: str,
+    *,
+    query: Optional[str] = None,
+    limit: int = REPLY_EXCERPT_CHARS,
+) -> str:
+    """Bound a replied-to message, keeping query-matched lines from later in the text."""
+    body = _normalize_reply_body(content)
+    if not body:
+        return "(no text)"
+    cap = max(40, int(limit or REPLY_EXCERPT_CHARS))
+    if len(body) <= cap:
+        return body
+    terms = _reply_query_terms(query)
+    lines = body.split("\n")
+    match_idxs = [
+        index for index, line in enumerate(lines) if _line_matches_reply_terms(line, terms)
+    ]
+    if not match_idxs:
+        if terms and "\n" not in body:
+            windowed = _window_around_reply_term(body, terms, cap)
+            if windowed:
+                return windowed
+        return _truncate_reply_start(body, cap)
+
+    start_excerpt = _truncate_reply_start(body, cap)
+    if all(lines[index] in start_excerpt for index in match_idxs):
+        return start_excerpt
+
+    opening_budget = min(320, max(80, cap // 4))
+    opening = []
+    used = 0
+    for line in lines:
+        extra = len(line) + (1 if opening else 0)
+        if opening and used + extra > opening_budget:
+            break
+        opening.append(line)
+        used += extra
+        if used >= opening_budget:
+            break
+    opening_end = len(opening)
+
+    parts = ["\n".join(opening)] if opening else []
+    last = opening_end - 1
+    for index in match_idxs:
+        if index < opening_end:
+            continue
+        if last >= 0 and index > last + 1:
+            parts.append("[...]")
+        parts.append(lines[index])
+        last = index
+    if last < len(lines) - 1:
+        parts.append("[...]")
+    excerpt = "\n".join(part for part in parts if part)
+    if len(excerpt) <= cap:
+        return excerpt
+
+    matched = [lines[index] for index in match_idxs]
+    compact = []
+    if opening:
+        compact.append(opening[0])
+        if match_idxs[0] > 0:
+            compact.append("[...]")
+    compact.extend(matched)
+    excerpt = "\n".join(compact)
+    if len(excerpt) <= cap:
+        return excerpt
+    kept = []
+    used = 0
+    for line in matched:
+        extra = len(line) + (1 if kept else 0)
+        if kept and used + extra > cap:
+            break
+        if not kept and len(line) > cap:
+            return _truncate_reply_start(line, cap)
+        kept.append(line)
+        used += extra
+    return "\n".join(kept) if kept else _truncate_reply_start(body, cap)
+
+
 def format_reply_context(
     author_name: str,
     content: str,
@@ -301,18 +573,13 @@ def format_reply_context(
     unavailable: bool = False,
     self_reply: bool = False,
     limit: int = REPLY_EXCERPT_CHARS,
+    query: Optional[str] = None,
 ) -> str:
     """One-level labeled excerpt of a Discord message being replied to."""
     if unavailable:
         return "Replied-to message: unavailable (deleted or inaccessible)."
     name = re.sub(r"\s+", " ", str(author_name or "Unknown")).strip() or "Unknown"
-    body = _MENTION_RE.sub("", content or "")
-    body = re.sub(r"\s+", " ", body).strip()
-    if not body:
-        body = "(no text)"
-    cap = max(40, int(limit or REPLY_EXCERPT_CHARS))
-    if len(body) > cap:
-        body = body[: cap - 3].rstrip() + "..."
+    body = excerpt_reply_body(content, query=query, limit=limit)
     if self_reply:
         return f"Replying to your (PuddingBot's) earlier message: {body}"
     return f"Replied-to message from {name}: {body}"
