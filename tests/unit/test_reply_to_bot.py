@@ -106,12 +106,13 @@ class FakeMessage:
         guild=None,
         mentions=None,
         message_id=100,
+        dm=False,
     ):
         self.content = content
         self.author = author
         self.channel = channel
         self.reference = reference
-        self.guild = guild if guild is not None else FakeGuild()
+        self.guild = None if dm else (guild if guild is not None else FakeGuild())
         self.mentions = list(mentions or [])
         self.attachments = []
         self.id = message_id
@@ -157,7 +158,7 @@ def _prepare_on_message(monkeypatch, main, bot_user):
     monkeypatch.setattr(main.bot, "process_commands", _noop)
 
 
-def test_reply_to_puddingbot_without_ping_uses_mention_response_path(monkeypatch):
+def test_reply_to_puddingbot_with_reply_mention_on_uses_mention_response_path(monkeypatch):
     main = _import_main(monkeypatch)
     bot_user = _bot_user()
     _prepare_on_message(monkeypatch, main, bot_user)
@@ -170,6 +171,7 @@ def test_reply_to_puddingbot_without_ping_uses_mention_response_path(monkeypatch
         author=user,
         channel=channel,
         reference=FakeReference(resolved=quoted),
+        mentions=[bot_user],
     )
 
     calls = []
@@ -195,6 +197,53 @@ def test_reply_to_puddingbot_without_ping_uses_mention_response_path(monkeypatch
         "Replying to your (PuddingBot's) earlier message: Wall mode adds walls."
     )
     assert message.replies[0]["content"] == "Walls spawn on the board."
+    assert channel.fetch_calls == []
+
+
+def test_reply_to_puddingbot_without_ping_does_not_trigger(monkeypatch):
+    main = _import_main(monkeypatch)
+    bot_user = _bot_user()
+    _prepare_on_message(monkeypatch, main, bot_user)
+
+    quoted = _quoted(bot_user, "Wall mode adds walls.")
+    channel = FakeChannel(messages={10: quoted})
+    message = FakeMessage(
+        "what does that mean?",
+        author=_human(),
+        channel=channel,
+        reference=FakeReference(resolved=quoted),
+    )
+
+    calls = []
+    resolve_calls = []
+
+    def fake_get(user_input, user="Nobody", status_notify=None, on_llm_start=None, reply_context=None, **kwargs):
+        calls.append(
+            {
+                "user_input": user_input,
+                "reply_context": reply_context,
+                "addressed": kwargs.get("addressed"),
+                "channel_context": kwargs.get("channel_context"),
+            }
+        )
+        return None
+
+    async def tracking_resolve(message):
+        resolve_calls.append(message)
+        raise AssertionError("unmentioned replies should not fetch reply context")
+
+    monkeypatch.setattr(main, "get_response", fake_get)
+    monkeypatch.setattr(main, "resolve_referenced_reply", tracking_resolve)
+    asyncio.run(main.on_message(message))
+
+    assert len(calls) == 1
+    assert calls[0]["user_input"] == "what does that mean?"
+    assert calls[0]["addressed"] is False
+    assert calls[0]["reply_context"] is None
+    assert calls[0]["channel_context"] is None
+    assert resolve_calls == []
+    assert message.replies == []
+    assert channel.sent == []
     assert channel.fetch_calls == []
 
 
@@ -257,7 +306,7 @@ def test_reply_to_other_user_without_mention_does_not_trigger(monkeypatch):
     assert channel.sent == []
 
 
-def test_uncached_reference_fetches_and_triggers_when_author_is_bot(monkeypatch):
+def test_uncached_reference_without_mention_does_not_fetch_or_trigger(monkeypatch):
     main = _import_main(monkeypatch)
     bot_user = _bot_user()
     _prepare_on_message(monkeypatch, main, bot_user)
@@ -269,6 +318,35 @@ def test_uncached_reference_fetches_and_triggers_when_author_is_bot(monkeypatch)
         author=_human(),
         channel=channel,
         reference=FakeReference(resolved=None, message_id=10),
+    )
+
+    calls = []
+
+    def fake_get(user_input, user="Nobody", status_notify=None, on_llm_start=None, reply_context=None, **kwargs):
+        calls.append({"reply_context": reply_context, "addressed": kwargs.get("addressed")})
+        return None
+
+    monkeypatch.setattr(main, "get_response", fake_get)
+    asyncio.run(main.on_message(message))
+
+    assert channel.fetch_calls == []
+    assert calls == [{"reply_context": None, "addressed": False}]
+    assert message.replies == []
+
+
+def test_uncached_reference_fetches_when_reply_mention_is_on(monkeypatch):
+    main = _import_main(monkeypatch)
+    bot_user = _bot_user()
+    _prepare_on_message(monkeypatch, main, bot_user)
+
+    quoted = _quoted(bot_user, "I can look up FastSnakeStats.")
+    channel = FakeChannel(messages={10: quoted})
+    message = FakeMessage(
+        "who has wall 25?",
+        author=_human(),
+        channel=channel,
+        reference=FakeReference(resolved=None, message_id=10),
+        mentions=[bot_user],
     )
 
     calls = []
@@ -309,18 +387,21 @@ def test_uncached_fetch_errors_do_not_crash_or_trigger(monkeypatch, error):
         author=_human(),
         channel=channel,
         reference=FakeReference(resolved=None, message_id=10),
+        mentions=[bot_user],
     )
 
     calls = []
 
-    def fake_get(*args, **kwargs):
-        calls.append(kwargs.get("addressed"))
+    def fake_get(user_input, user="Nobody", status_notify=None, on_llm_start=None, reply_context=None, **kwargs):
+        calls.append({"addressed": kwargs.get("addressed"), "reply_context": reply_context})
         return None
 
     monkeypatch.setattr(main, "get_response", fake_get)
     asyncio.run(main.on_message(message))
 
-    assert calls == [False]
+    assert len(calls) == 1
+    assert calls[0]["addressed"] is True
+    assert "unavailable" in (calls[0]["reply_context"] or "")
     assert message.replies == []
 
 
@@ -427,6 +508,133 @@ def test_reply_to_other_user_keeps_existing_reply_label(monkeypatch):
 
     reply_context = asyncio.run(main.resolve_replied_to_context(message))
     assert reply_context == "Replied-to message from Bob: classic 25 wr?"
+
+
+def test_explicit_bot_mention_without_reply_triggers(monkeypatch):
+    main = _import_main(monkeypatch)
+    bot_user = _bot_user()
+    _prepare_on_message(monkeypatch, main, bot_user)
+
+    channel = FakeChannel()
+    message = FakeMessage(
+        f"<@{BOT_ID}> how many records do I have right now?",
+        author=_human(),
+        channel=channel,
+        mentions=[bot_user],
+    )
+
+    calls = []
+
+    def fake_get(user_input, user="Nobody", status_notify=None, on_llm_start=None, reply_context=None, **kwargs):
+        calls.append(
+            {
+                "user_input": user_input,
+                "reply_context": reply_context,
+                "addressed": kwargs.get("addressed"),
+            }
+        )
+        return "You have 4 peak simultaneous WRs."
+
+    monkeypatch.setattr(main, "get_response", fake_get)
+    asyncio.run(main.on_message(message))
+
+    assert calls == [
+        {
+            "user_input": f"<@{BOT_ID}> how many records do I have right now?",
+            "reply_context": None,
+            "addressed": True,
+        }
+    ]
+    assert message.replies[0]["content"] == "You have 4 peak simultaneous WRs."
+
+
+def test_explicit_bot_mention_with_reply_includes_reply_context(monkeypatch):
+    main = _import_main(monkeypatch)
+    bot_user = _bot_user()
+    _prepare_on_message(monkeypatch, main, bot_user)
+
+    quoted = _quoted(bot_user, "Classic 25 is held by LiveAce.")
+    channel = FakeChannel(messages={10: quoted})
+    message = FakeMessage(
+        f"<@{BOT_ID}> explain that",
+        author=_human(),
+        channel=channel,
+        reference=FakeReference(resolved=quoted),
+        mentions=[bot_user],
+    )
+
+    calls = []
+
+    def fake_get(user_input, user="Nobody", status_notify=None, on_llm_start=None, reply_context=None, **kwargs):
+        calls.append({"reply_context": reply_context, "addressed": kwargs.get("addressed")})
+        return "LiveAce holds Classic 25."
+
+    monkeypatch.setattr(main, "get_response", fake_get)
+    asyncio.run(main.on_message(message))
+
+    assert calls == [
+        {
+            "reply_context": "Replying to your (PuddingBot's) earlier message: Classic 25 is held by LiveAce.",
+            "addressed": True,
+        }
+    ]
+    assert len(message.replies) == 1
+
+
+def test_dm_reply_without_mention_does_not_trigger(monkeypatch):
+    main = _import_main(monkeypatch)
+    bot_user = _bot_user()
+    _prepare_on_message(monkeypatch, main, bot_user)
+
+    quoted = _quoted(bot_user, "Wall mode adds walls.")
+    channel = FakeChannel(messages={10: quoted})
+    message = FakeMessage(
+        "what does that mean?",
+        author=_human(),
+        channel=channel,
+        reference=FakeReference(resolved=quoted),
+        dm=True,
+    )
+
+    calls = []
+
+    def fake_get(*args, **kwargs):
+        calls.append(kwargs.get("addressed"))
+        return None
+
+    monkeypatch.setattr(main, "get_response", fake_get)
+    asyncio.run(main.on_message(message))
+
+    assert calls == [False]
+    assert message.replies == []
+    assert channel.fetch_calls == []
+
+
+def test_dm_explicit_mention_still_triggers(monkeypatch):
+    main = _import_main(monkeypatch)
+    bot_user = _bot_user()
+    _prepare_on_message(monkeypatch, main, bot_user)
+
+    channel = FakeChannel()
+    message = FakeMessage(
+        f"<@{BOT_ID}> hello",
+        author=_human(),
+        channel=channel,
+        mentions=[bot_user],
+        dm=True,
+    )
+
+    calls = []
+
+    def fake_get(user_input, user="Nobody", status_notify=None, on_llm_start=None, reply_context=None, **kwargs):
+        calls.append(kwargs.get("addressed"))
+        return "Hi."
+
+    monkeypatch.setattr(main, "get_response", fake_get)
+    asyncio.run(main.on_message(message))
+
+    assert calls == [True]
+    assert message.replies[0]["content"] == "Hi."
 
 
 def test_get_response_addressed_without_mention_calls_the_model(monkeypatch):
