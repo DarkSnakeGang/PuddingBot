@@ -324,6 +324,16 @@ def _ce_scope_label(ce: str) -> str:
     return "base game only (no CE)"
 
 
+def _wr_view_label(ce: str) -> str:
+    """Split vs combined label for a WR count under a CE filter."""
+    normalized = _normalize_fss_ce(ce)
+    if normalized == "Mix":
+        return "combined, base game + CE"
+    if normalized == "Only":
+        return "split, CE only"
+    return "split, base game only"
+
+
 def _fss_cog():
     from cogs.fastsnakestats import FastSnakeStats
 
@@ -380,44 +390,115 @@ def _peak_percentage_text(value: Any) -> str:
         return str(value)
 
 
-def _player_search_peak_lines(peak: Optional[Dict[str, Any]]) -> List[str]:
+def _peak_records_count_date(peak: Optional[Dict[str, Any]]) -> Tuple[Any, Optional[str]]:
+    if not peak:
+        return None, None
+    peak_records = peak.get("peakRecords")
+    if isinstance(peak_records, dict):
+        return peak_records.get("count"), peak_records.get("date")
+    if peak_records is not None:
+        return peak_records, None
+    return None, None
+
+
+def _hold_active_on(hold: Dict[str, Any], day: str) -> bool:
+    """Whether a longevity hold covers `day`.
+
+    Non-standing holds end on the day the next record starts, so `end` is exclusive.
+    Still-standing holds include their end date. This matches `player_peak_stats`.
+    """
+    start = str(hold.get("start") or "")
+    if not start or not day or start > day:
+        return False
+    end = hold.get("end")
+    if hold.get("stillStanding"):
+        return not end or day <= str(end)
+    if not end:
+        return False
+    return day < str(end)
+
+
+def _counts_held_on_date(
+    holds: Any,
+    day: Optional[str],
+    player_id: Optional[str],
+    player_name: Optional[str],
+) -> Optional[Tuple[int, int]]:
+    """(base game, CE) holds active on `day`, or None when this player has no holds."""
+    if not day or not holds:
+        return None
+    base = ce = 0
+    seen = False
+    for hold in holds:
+        if not isinstance(hold, dict) or not ce_aggregates._matches_player(hold, player_id, player_name):
+            continue
+        seen = True
+        if not _hold_active_on(hold, day):
+            continue
+        category = str(hold.get("category") or "")
+        if dm.category_allowed_for_ce_display(category, "Only"):
+            ce += 1
+        elif dm.category_allowed_for_ce_display(category, "Off"):
+            base += 1
+    if not seen:
+        return None
+    return base, ce
+
+
+SEPARATE_PEAK_NOTE = (
+    "Separate all-time peaks are each view's own maximum and can fall on different dates. "
+    "Do not add them together as the combined-peak breakdown; use only the on-that-date split."
+)
+
+
+def _combined_peak_line(
+    count: Any,
+    day: Optional[str],
+    on_date: Optional[Tuple[int, int]] = None,
+) -> str:
+    text = f"Peak simultaneous WRs (combined, base game + CE): {count}"
+    if day:
+        text += f" on {day}"
+    detail = "most WRs held at the same time"
+    if on_date is not None and day:
+        base, ce = on_date
+        detail += f"; on that date: {base} base game, {ce} CE"
+    return f"{text} ({detail})"
+
+
+def _player_search_peak_lines(
+    peak: Optional[Dict[str, Any]],
+    on_date_split: Optional[Tuple[int, int]] = None,
+) -> List[str]:
     """Format FastSnakeStats username-search peak stats with dates.
 
     player-stats.json is the same source as the website player lookup:
     peak simultaneous WRs, peak share, career totalRecords, and latest snapshot.
+    Those website figures count every board, so they are combined (base game + CE).
+    `on_date_split` is the base/CE count on the combined peak date, not each view's
+    own all-time peak.
     """
     if not peak:
         return []
     lines: List[str] = []
-    peak_records = peak.get("peakRecords")
-    if isinstance(peak_records, dict):
-        count = peak_records.get("count")
-        day = peak_records.get("date")
-        if count is not None:
-            lines.append(
-                f"Peak simultaneous WRs: {count}"
-                + (f" on {day}" if day else "")
-                + " (most WRs held at the same time)"
-            )
-    elif peak_records is not None:
-        lines.append(
-            f"Peak simultaneous WRs: {peak_records} (most WRs held at the same time)"
-        )
+    count, day = _peak_records_count_date(peak)
+    if count is not None:
+        lines.append(_combined_peak_line(count, day, on_date_split))
 
     peak_pct = peak.get("peakPercentage")
     if isinstance(peak_pct, dict) and peak_pct.get("percentage") is not None:
         day = peak_pct.get("date")
         lines.append(
-            f"Peak WR share: {_peak_percentage_text(peak_pct.get('percentage'))}"
+            f"Peak WR share (combined, base game + CE): {_peak_percentage_text(peak_pct.get('percentage'))}"
             + (f" on {day}" if day else "")
         )
     elif peak_pct is not None and not isinstance(peak_pct, dict):
-        lines.append(f"Peak WR share: {peak_pct}")
+        lines.append(f"Peak WR share (combined, base game + CE): {peak_pct}")
 
     total_records = peak.get("totalRecords")
     if total_records is not None:
         lines.append(
-            f"Career WRs ever held: {total_records} "
+            f"Career WRs ever held (combined, base game + CE): {total_records} "
             "(distinct WR holds across the career; not simultaneous, not WR-days)"
         )
 
@@ -429,32 +510,114 @@ def _player_search_peak_lines(peak: Optional[Dict[str, Any]]) -> List[str]:
             f", {_peak_percentage_text(share)}" if share is not None else ""
         )
         lines.append(
-            f"Latest snapshot WRs: {latest.get('count')}{share_text}"
+            f"Latest snapshot WRs (combined, base game + CE): {latest.get('count')}{share_text}"
             + (f" on {day}" if day else "")
         )
     return lines
 
 
-def _format_player(data: Dict[str, Any], ce_display: Optional[str]) -> str:
+def _split_peak_lines(
+    base_peak: Optional[Dict[str, Any]],
+    ce_peak: Optional[Dict[str, Any]],
+) -> List[str]:
+    """Each view's own all-time peak. These dates can differ from the combined peak."""
+    lines: List[str] = []
+    count, day = _peak_records_count_date(base_peak)
+    if count is not None:
+        lines.append(
+            f"Separate all-time peak (split, base game only): {count}"
+            + (f" on {day}" if day else "")
+        )
+    count, day = _peak_records_count_date(ce_peak)
+    if count is not None:
+        lines.append(
+            f"Separate all-time peak (split, CE only): {count}"
+            + (f" on {day}" if day else "")
+        )
+    if lines:
+        lines.append(SEPARATE_PEAK_NOTE)
+    return lines
+
+
+async def _split_peak_stats_for_player(
+    player_name: str,
+    player_id: Optional[str] = None,
+    peak_date: Optional[str] = None,
+) -> Tuple[Optional[Dict[str, Any]], Optional[Dict[str, Any]], Optional[Tuple[int, int]]]:
+    """Base-game peak, CE peak, and the base/CE split on the combined peak date."""
+    try:
+        holds = await github_cache_fetcher.get_longevity("all")
+        if not holds:
+            return None, None, None
+        on_date = _counts_held_on_date(holds, peak_date, player_id, player_name)
+        earliest, latest = await _fss_cog()._explorer_date_range()
+        if not earliest or not latest:
+            return None, None, on_date
+        base_peak = ce_aggregates.player_peak_stats(
+            ce_aggregates.filter_holds(holds, "Off"),
+            earliest,
+            latest,
+            player_id,
+            player_name,
+        )
+        ce_peak = ce_aggregates.player_peak_stats(
+            ce_aggregates.filter_holds(holds, "Only"),
+            earliest,
+            latest,
+            player_id,
+            player_name,
+        )
+        return base_peak, ce_peak, on_date
+    except Exception as exc:
+        print(f"[fss] split peak lookup failed: {type(exc).__name__}")
+        return None, None, None
+
+
+async def _combined_peak_on_date(
+    player_name: str,
+    player_id: Optional[str],
+    peak_date: Optional[str],
+) -> Optional[Tuple[int, int]]:
+    """Base/CE holds on the combined peak date. None when longevity is unavailable."""
+    if not peak_date:
+        return None
+    try:
+        holds = await github_cache_fetcher.get_longevity("all")
+    except Exception as exc:
+        print(f"[fss] combined-peak day split failed: {type(exc).__name__}")
+        return None
+    return _counts_held_on_date(holds, peak_date, player_id, player_name)
+
+
+def _format_player(
+    data: Dict[str, Any],
+    ce_display: Optional[str],
+    on_date_split: Optional[Tuple[int, int]] = None,
+) -> str:
     cog = _fss_cog()
     ce = _normalize_fss_ce(ce_display, default="Mix")
     scope = _ce_scope_label(ce)
     main = data.get("main") or {}
     ext = data.get("ce") or {}
+    held_main = main.get("held", 0)
+    held_ce = ext.get("held", 0)
+    held_combined = data.get("world_records_held", (held_main or 0) + (held_ce or 0))
     lines = [
         f"FastSnakeStats player: {data.get('player_name')}",
         f"Date: {data.get('date') or 'current'}",
+        "WR views: split counts base game and CE separately; combined is base game + CE.",
         (
-            f"WR count: {data.get('world_records_held', 0)} total "
-            f"({main.get('held', 0)} base game, {ext.get('held', 0)} CE)"
+            f"WR count (combined, base game + CE): {held_combined} "
+            f"(split: {held_main} base game, {held_ce} CE)"
         ),
         (
-            f"Share: {data.get('current_percentage', 0)}% of "
+            f"Share (combined, base game + CE): {data.get('current_percentage', 0)}% of "
             f"{data.get('total_world_records', 0)} boards"
         ),
     ]
     peak = data.get("all_peak_stats") or {}
-    lines.extend(_player_search_peak_lines(peak))
+    lines.extend(_player_search_peak_lines(peak, on_date_split))
+    lines.extend(_split_peak_lines(main.get("peak_stats"), ext.get("peak_stats")))
 
     matching = []
     for item in data.get("recent_activity") or []:
@@ -497,7 +660,13 @@ async def _player_async(player: str, date: Optional[str], ce_display: Optional[s
         if matches:
             hint = " Did you mean: " + ", ".join(matches[:5]) + "?"
         return f"fss_player error: no player found for '{name}'.{hint}"
-    return _format_player(data, ce_display)
+    _count, peak_day = _peak_records_count_date(data.get("all_peak_stats") or {})
+    on_date = await _combined_peak_on_date(
+        data.get("player_name") or resolved,
+        data.get("player_id"),
+        peak_day,
+    )
+    return _format_player(data, ce_display, on_date)
 
 
 async def _record_async(
@@ -629,7 +798,10 @@ async def _rankings_async(args: Dict[str, Any]) -> str:
     for index, (name, count) in enumerate(ranked[:limit], 1):
         overall = round(count / total_categories * 100, 2) if total_categories else 0.0
         relative = round(count / sum_counts * 100, 2)
-        lines.append(f"{index}. {name} — {count} WRs ({overall}% overall, {relative}% relative)")
+        lines.append(
+            f"{index}. {name} — {count} WRs ({_wr_view_label(ce)}; "
+            f"{overall}% overall, {relative}% relative)"
+        )
     leftover = len(ranked) - min(limit, len(ranked))
     if leftover:
         lines.append(f"... {leftover} more players")
@@ -1269,9 +1441,10 @@ async def _compare_async(
         return "fss_compare error: could not load world records"
 
     ce = _normalize_fss_ce(ce_display)
+    all_records = world_records
     world_records = {
         key: runs
-        for key, runs in world_records.items()
+        for key, runs in all_records.items()
         if dm.category_allowed_for_ce_display(key, ce)
     }
     cog = _fss_cog()
@@ -1287,12 +1460,38 @@ async def _compare_async(
     count_b = len(keys_b)
     pct_a = round((count_a / total) * 100, 2) if total else 0.0
     pct_b = round((count_b / total) * 100, 2) if total else 0.0
+    view = _wr_view_label(ce)
+    base_records = {
+        key: runs
+        for key, runs in all_records.items()
+        if dm.category_allowed_for_ce_display(key, "Off")
+    }
+    ce_records = {
+        key: runs
+        for key, runs in all_records.items()
+        if dm.category_allowed_for_ce_display(key, "Only")
+    }
+    combined_a = len(cog._player_hold_map(all_records, name_a))
+    combined_b = len(cog._player_hold_map(all_records, name_b))
+    base_a = len(cog._player_hold_map(base_records, name_a))
+    base_b = len(cog._player_hold_map(base_records, name_b))
+    ce_a = len(cog._player_hold_map(ce_records, name_a))
+    ce_b = len(cog._player_hold_map(ce_records, name_b))
     when = snapshot or await github_cache_fetcher.get_most_recent_date() or "current"
     lines = [
         f"FastSnakeStats compare: {name_a} vs {name_b}",
         f"Date: {when} (filter: {_ce_scope_label(ce)})",
-        f"{name_a}: {count_a} WRs ({pct_a:.2f}%)",
-        f"{name_b}: {count_b} WRs ({pct_b:.2f}%)",
+        "WR views: split counts base game and CE separately; combined is base game + CE.",
+        f"{name_a}: {count_a} WRs ({pct_a:.2f}%; {view})",
+        f"{name_b}: {count_b} WRs ({pct_b:.2f}%; {view})",
+        (
+            f"{name_a} breakdown: combined {combined_a} "
+            f"(split: {base_a} base game, {ce_a} CE)"
+        ),
+        (
+            f"{name_b} breakdown: combined {combined_b} "
+            f"(split: {base_b} base game, {ce_b} CE)"
+        ),
         f"Unique {name_a}: {len(only_a)} · Unique {name_b}: {len(only_b)} · Shared/tied: {len(shared)}",
     ]
 
@@ -1341,7 +1540,11 @@ async def _career_async(player: str, tied: Optional[str], ce_display: Optional[s
         return f"fss_career error: no career data for '{name}'.{hint}"
 
     cog = _fss_cog()
-    lines = [f"FastSnakeStats career (filter: {_ce_scope_label(ce)}, {tied_mode} holds):"]
+    view = _wr_view_label(ce)
+    lines = [
+        f"FastSnakeStats career (filter: {_ce_scope_label(ce)}, {tied_mode} holds):",
+        "WR views: split counts base game and CE separately; combined is base game + CE.",
+    ]
     for row in chosen[:3]:
         metrics = cog._career_metrics(row, tied_mode)
         player_name = row.get("playerName") or resolved
@@ -1351,21 +1554,28 @@ async def _career_async(player: str, tied: Optional[str], ce_display: Optional[s
             peak = await github_cache_fetcher.get_player_peak_stats(player_name)
         except Exception as exc:
             print(f"[fss] career peak lookup failed: {type(exc).__name__}")
-        peak_lines = _player_search_peak_lines(peak)
+        _count, peak_day = _peak_records_count_date(peak)
+        split_base, split_ce, on_date = await _split_peak_stats_for_player(
+            player_name,
+            (peak or {}).get("id") or row.get("playerId"),
+            peak_day,
+        )
+        peak_lines = _player_search_peak_lines(peak, on_date)
+        peak_lines.extend(_split_peak_lines(split_base, split_ce))
         if peak_lines:
             lines.append("FastSnakeStats player-search peak:")
             lines.extend(peak_lines)
         holds = row.get("holds")
         if holds is not None:
             lines.append(
-                f"Career WR holds: {holds} "
+                f"Career WR holds ({view}): {holds} "
                 "(holds in this career filter; not simultaneous peak WRs, not WR-days)"
             )
         standing_holds = row.get("standingHolds")
         if standing_holds is not None:
-            lines.append(f"Still standing: {standing_holds}")
+            lines.append(f"Still standing ({view}): {standing_holds}")
         lines.append(
-            f"WR-days: {metrics.get('wrDays') or 0} "
+            f"WR-days ({view}): {metrics.get('wrDays') or 0} "
             "(sum of days each hold lasted; not a world-record count)"
         )
         best = _career_hold_text(metrics.get("bestAll"))

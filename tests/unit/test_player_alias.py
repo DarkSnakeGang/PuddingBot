@@ -180,7 +180,7 @@ def test_fss_player_and_career_resolve_exact_y(monkeypatch):
 
     player_text = gpt.fss_player("y")
     assert "yIsThisMyName" in player_text
-    assert "WR count: 12 total" in player_text
+    assert "WR count (combined, base game + CE): 12 (split: 12 base game, 0 CE)" in player_text
     career_text = gpt.fss_career("Y")
     assert "yIsThisMyName" in career_text
     assert seen == ["yIsThisMyName", "yIsThisMyName"]

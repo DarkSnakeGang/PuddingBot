@@ -451,7 +451,7 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "fss_player",
-            "description": "Player WRs, peak simultaneous WRs, and peak dates.",
+            "description": "Player WRs/peaks with split and combined counts.",
             "parameters": {
                 "type": "object",
                 "required": ["player"],
@@ -490,7 +490,7 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "fss_compare",
-            "description": "Compare two players' WR counts and holds.",
+            "description": "Compare split and combined WR counts and holds.",
             "parameters": {
                 "type": "object",
                 "required": ["player_a", "player_b"],
@@ -507,7 +507,7 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "fss_career",
-            "description": "Peak simultaneous WRs/dates, holds, WR-days.",
+            "description": "Peaks, holds, WR-days; split and combined.",
             "parameters": {
                 "type": "object",
                 "required": ["player"],

@@ -104,8 +104,14 @@ def test_fss_tools_print_unambiguous_scope_labels(monkeypatch):
             "world_records_held": 3,
             "current_percentage": 1.5,
             "total_world_records": 200,
-            "main": {"held": 2},
-            "ce": {"held": 1},
+            "main": {
+                "held": 2,
+                "peak_stats": {"peakRecords": {"count": 3, "date": "2024-04-01"}},
+            },
+            "ce": {
+                "held": 1,
+                "peak_stats": {"peakRecords": {"count": 2, "date": "2024-05-01"}},
+            },
             "all_peak_stats": {"peakRecords": {"count": 4, "date": "2024-05-01"}},
             "date": "2024-06-01",
             "recent_activity": [
@@ -174,7 +180,10 @@ def test_fss_tools_print_unambiguous_scope_labels(monkeypatch):
     monkeypatch.setattr(FastSnakeStats, "_get_career_rows", career_rows)
 
     default_player = gpt.fss_player("puddingfan")
-    assert "WR count: 3 total (2 base game, 1 CE)" in default_player
+    assert "WR count (combined, base game + CE): 3 (split: 2 base game, 1 CE)" in default_player
+    assert "Peak simultaneous WRs (combined, base game + CE): 4 on 2024-05-01" in default_player
+    assert "Separate all-time peak (split, base game only): 3 on 2024-04-01" in default_player
+    assert "Separate all-time peak (split, CE only): 2 on 2024-05-01" in default_player
     _assert_scope(default_player, "Mix")
     assert "Holds (filter: base game + CE combined):" in default_player
     assert "Chess" in default_player

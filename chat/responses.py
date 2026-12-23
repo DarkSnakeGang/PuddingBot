@@ -240,7 +240,7 @@ PuddingMod (Yarmiplay, Mod Loader): extra fruits, snake color, themes. Visual-on
 Schnippi coil: Hamiltonian HS coil named after Schnippi. Carrot Coil named after TheEpicCarrot7 (coil namesakes, not a ranking). Tail hug: HS obstacle avoidance.
 Commands use ce_display Off/Mix/Only (default Off). /record /player /career /compare /unheld /leaderboards /stats. /caption, /wallall, pattern <grid>, /random-images. Admin: /llm-status, /llm-bench, /sync-icons. Owner: /update.
 WR site: https://stats.googlesnakemods.com/ (FastSnakeStats). Live FSS tools only; never invent.
-FSS Mix, No CE, and CE are leaderboard filters (base+CE, base only, CE only), never game categories. CE means Category Extensions, never Custom Event or Community Edition. If snake_wiki says no matching page, do not cite a wiki URL or invent mechanics."""
+FSS WR counts: split=base vs CE, combined=base+CE. Never give an unlabeled WR count; if unspecified, label the view and give the breakdown. Do not add separate-date split peaks into the combined peak; use the on-that-date split. If asked for split or combined, answer that view and label it. FSS Mix, No CE, and CE are leaderboard filters (base+CE, base only, CE only), never game categories. CE means Category Extensions, never Custom Event or Community Edition. If snake_wiki says no matching page, do not cite a wiki URL or invent mechanics."""
 HISTORY_KEEP = 8
 
 
