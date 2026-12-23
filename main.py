@@ -879,7 +879,9 @@ async def _send_player_records_lookup(
         )
         return
 
-    needle = queried_player.strip()
+    from chat.player_match import canonical_player_query
+
+    needle = canonical_player_query(queried_player)
     matches = await github_cache_fetcher.search_player_names(needle, limit=10)
     resolved = None
     if matches:

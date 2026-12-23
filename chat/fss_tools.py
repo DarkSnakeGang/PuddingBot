@@ -361,6 +361,9 @@ def _format_score(cog, run: Dict[str, Any], settings_key: str) -> str:
 
 
 async def _resolve_player_name(player: str) -> Tuple[str, List[str]]:
+    from chat.player_match import canonical_player_query
+
+    player = canonical_player_query(player)
     matches = await github_cache_fetcher.search_player_names(player, limit=8)
     needle = player.lower()
     if matches:
