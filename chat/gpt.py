@@ -1011,7 +1011,6 @@ _STANDALONE_ROLE_LINE_RE = re.compile(
     r"^(?:assistant|assistent|ai|bot|puddingbot)\s*$",
     re.IGNORECASE,
 )
-_URL_RE = re.compile(r"https?://[^\s<>\]\)\"']+")
 _THINK_BLOCK_RE = re.compile(r"<think>.*?</think>", re.IGNORECASE | re.DOTALL)
 _THINK_OPEN_RE = re.compile(r"<think>.*", re.IGNORECASE | re.DOTALL)
 # Qwen3 soft-switch tokens. Match only the control words, not "thinking".
@@ -1589,72 +1588,12 @@ def _clean_reply(text: str) -> str:
     return cleaned
 
 
-def _source_urls(chunks: List[str], answer: str) -> List[str]:
-    blob = "\n".join(chunks or [])
-    no_wiki_page = "no matching wiki page found" in blob.lower()
-    found = []
-    for chunk in chunks:
-        for match in _URL_RE.findall(chunk or ""):
-            url = match.rstrip(".,);]")
-            if no_wiki_page and "google-snake.fandom.com" in url.lower():
-                continue
-            if url not in found and url not in answer:
-                found.append(url)
-            if len(found) >= 5:
-                return found
-    return found
-
-
-_NON_ANSWER_RE = re.compile(
-    r"(?is)^\s*(?:"
-    r"i don'?t know what you(?:'re| are) referring to"
-    r"|i(?:'m| am) not sure what you(?:'re| are) referring to"
-    r"|could you clarify(?: your question)?"
-    r"|can you clarify(?: your question)?"
-    r"|please clarify(?: your question)?"
-    r"|what do you mean"
-    r"|i don'?t understand(?: (?:the|your) question)?"
-    r")"
-)
-
-
-def _looks_like_non_answer(answer: str) -> bool:
-    """True for clarification/refusal replies that should not cite tool sources."""
-    text = str(answer or "").strip()
-    if not text:
-        return True
-    if _NON_ANSWER_RE.search(text):
-        return True
-    lowered = text.lower()
-    if len(text) <= 180 and text.endswith("?") and any(
-        phrase in lowered
-        for phrase in (
-            "clarify",
-            "referring to",
-            "what do you mean",
-            "which player",
-            "who do you mean",
-        )
-    ):
-        return True
-    return False
-
-
-def _with_sources(answer: str, chunks: List[str]) -> str:
+def _finalize_reply(answer: str, chunks: List[str]) -> str:
+    """Ground wiki citations and clip the Discord reply. Do not append a Sources footer."""
     answer = ground_wiki_citations(answer, chunks)
-    if _looks_like_non_answer(answer):
-        return _clip_reply_on_boundary(answer, REPLY_LIMIT) if len(answer) > REPLY_LIMIT else answer
-    urls = _source_urls(chunks, answer)
-    if not urls:
-        return _clip_reply_on_boundary(answer, REPLY_LIMIT) if len(answer) > REPLY_LIMIT else answer
-    block = "Sources:\n" + "\n".join(f"- {url}" for url in urls)
-    room = REPLY_LIMIT - len(block) - 2
-    body = answer.strip()
-    if room < 40:
-        return block[:REPLY_LIMIT]
-    if len(body) > room:
-        body = _clip_reply_on_boundary(body, room)
-    return f"{body}\n\n{block}"
+    if len(answer) > REPLY_LIMIT:
+        return _clip_reply_on_boundary(answer, REPLY_LIMIT)
+    return answer
 
 
 def _notify(status_notify: Optional[Callable[[str], None]], text: str) -> None:
@@ -1834,7 +1773,7 @@ def _generate(messages: List[Dict[str, Any]], status_notify) -> str:
                     )
                     if looks_like_ungrounded_ranking_reply(cleaned, stats_text):
                         print("[llm] FSS ranking guardrail: replacing ungrounded ranking reply")
-                        return _with_sources(format_rankings_reply(stats_text), tool_chunks)
+                        return _finalize_reply(format_rankings_reply(stats_text), tool_chunks)
                 if popular_query and (
                     looks_like_missing_fss_access_claim(cleaned)
                     or looks_like_ungrounded_ranking_reply(cleaned)
@@ -1849,7 +1788,7 @@ def _generate(messages: List[Dict[str, Any]], status_notify) -> str:
                     )
                     if stats_text:
                         print("[llm] FSS popularity guardrail: replacing ungrounded popularity reply")
-                        return _with_sources(format_popular_reply(stats_text), tool_chunks)
+                        return _finalize_reply(format_popular_reply(stats_text), tool_chunks)
                 if looks_like_missing_fss_access_claim(cleaned):
                     print("[llm] FSS access guardrail: refusing false no-access claim")
                     return FSS_UNVERIFIED_REPLY
@@ -1903,7 +1842,7 @@ def _generate(messages: List[Dict[str, Any]], status_notify) -> str:
                     _notify(status_notify, "Checking the Snake wiki...")
                     max_turns += 1
                     continue
-                return _with_sources(cleaned, tool_chunks)
+                return _finalize_reply(cleaned, tool_chunks)
             break
         if named_player_lookup(messages) and not any(
             call["name"] in ("fss_player", "fss_career", "fss_compare") for call in calls
@@ -2024,17 +1963,17 @@ def _generate(messages: List[Dict[str, Any]], status_notify) -> str:
                 kind="popular",
                 limit=top_n_from_query(latest_user_text(messages), default=8),
             )
-            return _with_sources(format_popular_reply(result), [result])
+            return _finalize_reply(format_popular_reply(result), [result])
         if looks_like_top_player_query(latest_user_text(messages)):
             result = fss_stats(
                 kind="rankings",
                 limit=top_n_from_query(latest_user_text(messages)),
                 **ranking_filters_from_query(latest_user_text(messages)),
             )
-            return _with_sources(format_rankings_reply(result), [result])
+            return _finalize_reply(format_rankings_reply(result), [result])
         if looks_like_recent_wr_query(latest_user_text(messages)):
             result = fss_stats(kind="recent", days=7, limit=10)
-            return _with_sources(result, [result])
+            return _finalize_reply(result, [result])
         return _safe_unverified_reply(cleaned)
     if not player_tools_satisfied(messages, called_tools):
         return FSS_UNVERIFIED_REPLY
@@ -2045,7 +1984,7 @@ def _generate(messages: List[Dict[str, Any]], status_notify) -> str:
             kind="popular",
             limit=top_n_from_query(latest_user_text(messages), default=8),
         )
-        return _with_sources(format_popular_reply(result), [result])
+        return _finalize_reply(format_popular_reply(result), [result])
     if looks_like_top_player_query(latest_user_text(messages)) and not ranking_tools_satisfied(
         messages, called_tools
     ):
@@ -2054,14 +1993,14 @@ def _generate(messages: List[Dict[str, Any]], status_notify) -> str:
             limit=top_n_from_query(latest_user_text(messages)),
             **ranking_filters_from_query(latest_user_text(messages)),
         )
-        return _with_sources(format_rankings_reply(result), [result])
+        return _finalize_reply(format_rankings_reply(result), [result])
     if looks_like_top_player_query(latest_user_text(messages)) and tool_chunks:
         stats_text = next(
             (chunk for chunk in reversed(tool_chunks) if "FastSnakeStats rankings" in chunk),
             tool_chunks[-1],
         )
         if looks_like_ungrounded_ranking_reply(cleaned, stats_text):
-            return _with_sources(format_rankings_reply(stats_text), tool_chunks)
+            return _finalize_reply(format_rankings_reply(stats_text), tool_chunks)
     if looks_like_popular_category_query(latest_user_text(messages)) and (
         looks_like_missing_fss_access_claim(cleaned) or looks_like_ungrounded_ranking_reply(cleaned)
     ):
@@ -2070,10 +2009,10 @@ def _generate(messages: List[Dict[str, Any]], status_notify) -> str:
             "",
         )
         if stats_text:
-            return _with_sources(format_popular_reply(stats_text), tool_chunks)
+            return _finalize_reply(format_popular_reply(stats_text), tool_chunks)
     if looks_like_missing_fss_access_claim(cleaned):
         return FSS_UNVERIFIED_REPLY
-    return _with_sources(cleaned or "Sorry, I couldn't generate a response right now.", tool_chunks)
+    return _finalize_reply(cleaned or "Sorry, I couldn't generate a response right now.", tool_chunks)
 
 
 def chat_with_gpt(messages: List[Dict[str, Any]], status_notify=None) -> str:

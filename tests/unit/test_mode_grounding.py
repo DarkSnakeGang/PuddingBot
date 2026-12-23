@@ -1,6 +1,6 @@
 """Verified CE/Ghost mode notes, and snake_wiki refusing unrelated pages."""
 
-from chat.gpt import WIKI_RETRY_REMINDER, _with_sources, chat_with_gpt
+from chat.gpt import WIKI_RETRY_REMINDER, _finalize_reply, chat_with_gpt
 from chat.mode_catalog import (
     CATALOG_MODE_ORDER,
     FSS_MODE_ORDER,
@@ -186,30 +186,33 @@ def test_prompt_and_reply_do_not_cite_an_unrelated_wiki_page():
         "snake_wiki: no matching wiki page found (the wiki may be out of date). "
         "Source: https://github.com/DarkSnakeGang/GoogleSnakeRemix/blob/main/src/FearInit.js"
     ]
-    grounded = _with_sources(invented, chunks)
+    grounded = _finalize_reply(invented, chunks)
     assert "Dimension_Mode" not in grounded
-    assert "FearInit.js" in grounded
+    assert "FearInit.js" not in grounded
     assert "google-snake.fandom.com" not in grounded
+    assert "Sources:" not in grounded
 
     portal_url = "https://google-snake.fandom.com/wiki/Portal_Mode"
-    kept = _with_sources(f"Portal teleports. {portal_url}", [f"Source: {portal_url}"])
+    kept = _finalize_reply(f"Portal teleports. {portal_url}", [f"Source: {portal_url}"])
     assert "Portal_Mode" in kept
+    assert "Sources:" not in kept
 
 
-def test_with_sources_skips_clarification_non_answers():
+def test_finalize_reply_does_not_append_sources():
     chunks = ["FastSnakeStats career\nSource: https://stats.googlesnakemods.com/"]
     clarification = "I don't know what you're referring to. Could you clarify your question?"
-    reply = _with_sources(clarification, chunks)
+    reply = _finalize_reply(clarification, chunks)
     assert reply == clarification
     assert "Sources:" not in reply
     assert "stats.googlesnakemods.com" not in reply
 
-    grounded = _with_sources(
+    grounded = _finalize_reply(
         "PuddingFan peaked at 4 simultaneous WRs on 2024-05-01.",
         chunks,
     )
-    assert "Sources:" in grounded
-    assert "https://stats.googlesnakemods.com/" in grounded
+    assert grounded == "PuddingFan peaked at 4 simultaneous WRs on 2024-05-01."
+    assert "Sources:" not in grounded
+    assert "https://stats.googlesnakemods.com/" not in grounded
 
 
 REQUIRED_MODE_FACTS = {

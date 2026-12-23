@@ -61,6 +61,7 @@ class FakeMessage:
         message_id=100,
         created_at=None,
         guild=None,
+        mentions=None,
     ):
         self.content = content
         self.clean_content = content
@@ -72,7 +73,7 @@ class FakeMessage:
         self.id = message_id
         self.created_at = created_at or BASE_TIME
         self.type = getattr(discord.MessageType, "reply" if reference else "default")
-        self.mentions = []
+        self.mentions = list(mentions or [])
         self.replies = []
 
     async def reply(self, content=None, mention_author=True, **kwargs):
@@ -466,6 +467,7 @@ def test_on_message_reply_to_mode_list_sees_shield(monkeypatch):
         channel=channel,
         message_id=30,
         reference=FakeReference(resolved=quoted, message_id=20),
+        mentions=[bot_user],
     )
 
     calls = []

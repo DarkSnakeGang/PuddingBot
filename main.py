@@ -216,6 +216,24 @@ async def is_reply_to_puddingbot(message: Message) -> bool:
     return authored_by_puddingbot(getattr(referenced, "author", None))
 
 
+def message_mentions_puddingbot(message) -> bool:
+    """True when Discord listed PuddingBot in `message.mentions`.
+
+    A reply with Discord's @ mention toggle ON puts `bot.user` in mentions even
+    when `message.content` has no `<@bot_id>` token. Reply mention OFF leaves
+    the bot out of that list.
+    """
+    for mentioned in getattr(message, "mentions", None) or []:
+        if authored_by_puddingbot(mentioned):
+            return True
+    return False
+
+
+def message_addresses_puddingbot(message, user_message: str) -> bool:
+    """True for an explicit @PuddingBot ping, or a Discord reply ping."""
+    return mentions_bot(user_message) or message_mentions_puddingbot(message)
+
+
 SPLIT_REPLY_WINDOW_SECONDS = 15
 SPLIT_REPLY_MAX_CHUNKS = 4
 SPLIT_REPLY_HISTORY_LIMIT = 6
@@ -777,17 +795,13 @@ async def send_message(message: Message, user_message: str, user="Nobody") -> No
         channel_context = None
         speaker = None
         mentioned_users = None
-        referenced = None
-        referenced_text = ""
-        stitched_ids = set()
-        if getattr(message, "reference", None) is not None:
-            referenced, referenced_text, stitched_ids = await resolve_referenced_reply(message)
-        reply_to_bot = referenced is not None and authored_by_puddingbot(
-            getattr(referenced, "author", None)
-        )
-        addressed = mentions_bot(user_message) or reply_to_bot
+        # Reply mention ON puts bot.user in message.mentions without a content token.
+        # Reply mention OFF does not, so an unpinged reply stays ordinary chat.
+        addressed = message_addresses_puddingbot(message, user_message)
         if addressed:
+            stitched_ids = set()
             if getattr(message, "reference", None) is not None:
+                referenced, referenced_text, stitched_ids = await resolve_referenced_reply(message)
                 reply_context = format_referenced_context(
                     referenced,
                     content=referenced_text if referenced is not None else None,
@@ -1141,9 +1155,8 @@ async def on_message(message: Message) -> None:
         # DM links are handled by cogs.dm_media — skip AI chatter for those
         is_dm = message.guild is None
         if not (is_dm and message_has_http_url(user_message)):
-            # @PuddingBot mentions and Discord replies to PuddingBot share this path.
-            # send_message treats a reply to bot.user the same as a mention, including
-            # when the user turned the reply ping off.
+            # AI chat runs for an explicit @PuddingBot ping, or a Discord reply
+            # whose @ mention toggle put bot.user in message.mentions.
             await send_message(message, user_message, message.author.id)
 
     await bot.process_commands(message)

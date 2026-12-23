@@ -683,7 +683,7 @@ def test_empty_duckduckgo_falls_back_to_bing_rss(monkeypatch):
     assert "Official site" in text
 
 
-def test_tool_loop_cites_sources_and_survives_tool_errors(monkeypatch):
+def test_tool_loop_survives_tool_errors_without_sources_footer(monkeypatch):
     llm_host.set_status("ready", "test")
     calls = {"n": 0}
 
@@ -718,9 +718,9 @@ def test_tool_loop_cites_sources_and_survives_tool_errors(monkeypatch):
         [{"role": "user", "content": "what is google snake?"}],
         status_notify=notes.append,
     )
-    assert "Snake is a game." in reply
-    assert "Sources:" in reply
-    assert "https://example.com/snake" in reply
+    assert reply == "Snake is a game."
+    assert "Sources:" not in reply
+    assert "https://example.com/snake" not in reply
     assert any("Searching" in note for note in notes)
     assert calls["n"] == 2
 
@@ -745,6 +745,90 @@ def test_tool_loop_cites_sources_and_survives_tool_errors(monkeypatch):
     monkeypatch.setattr(gpt, "web_search", lambda query, max_results=5: "web_search error: Timeout")
     reply = gpt.chat_with_gpt([{"role": "user", "content": "news?"}])
     assert "could not look that up" in reply
+    assert "Sources:" not in reply
+
+
+def test_tool_replies_do_not_append_sources_footer(monkeypatch):
+    llm_host.set_status("ready", "test")
+
+    def complete_for(tool_name, arguments, answer):
+        def complete(messages, tools=None, timeout=None):
+            has_tool = any(message.get("role") == "tool" for message in messages)
+            if tools and not has_tool:
+                return {
+                    "role": "assistant",
+                    "content": "",
+                    "tool_calls": [
+                        {
+                            "id": f"call_{tool_name}",
+                            "type": "function",
+                            "function": {
+                                "name": tool_name,
+                                "arguments": json.dumps(arguments),
+                            },
+                        }
+                    ],
+                }
+            return {"role": "assistant", "content": answer}
+
+        return complete
+
+    monkeypatch.setattr(
+        gpt,
+        "web_search",
+        lambda query, max_results=5: "1. Snake\n   URL: https://example.com/snake\n   A game",
+    )
+    monkeypatch.setattr(
+        llm_host,
+        "chat_completion",
+        complete_for("web_search", {"query": "google snake"}, "Snake is a game."),
+    )
+    web_reply = gpt.chat_with_gpt([{"role": "user", "content": "what is google snake?"}])
+    assert web_reply == "Snake is a game."
+    assert "Sources:" not in web_reply
+    assert "https://example.com/snake" not in web_reply
+
+    monkeypatch.setattr(
+        gpt,
+        "fss_player",
+        lambda player, date=None, ce_display=None: (
+            "FastSnakeStats player: PuddingFan\nWR count: 3 total\n"
+            "Source: https://stats.googlesnakemods.com/"
+        ),
+    )
+    monkeypatch.setattr(
+        llm_host,
+        "chat_completion",
+        complete_for(
+            "fss_player",
+            {"player": "PuddingFan"},
+            "PuddingFan holds 3 world records.",
+        ),
+    )
+    fss_reply = gpt.chat_with_gpt(
+        [{"role": "user", "content": "how many WRs does PuddingFan have right now?"}]
+    )
+    assert fss_reply == "PuddingFan holds 3 world records."
+    assert "Sources:" not in fss_reply
+    assert "https://stats.googlesnakemods.com/" not in fss_reply
+
+    monkeypatch.setattr(
+        gpt,
+        "snake_wiki",
+        lambda query="", title="", http_get=None, live=True: (
+            "PuddingMod\nVisual extras such as snake color and themes.\n"
+            "Source: https://google-snake.fandom.com/wiki/PuddingMod"
+        ),
+    )
+    monkeypatch.setattr(
+        llm_host,
+        "chat_completion",
+        complete_for("snake_wiki", {"query": "puddingmod"}, "PuddingMod adds visual extras."),
+    )
+    wiki_reply = gpt.chat_with_gpt([{"role": "user", "content": "what does puddingmod change?"}])
+    assert wiki_reply == "PuddingMod adds visual extras."
+    assert "Sources:" not in wiki_reply
+    assert "https://google-snake.fandom.com/wiki/PuddingMod" not in wiki_reply
 
 
 def test_tool_rounds_are_capped(monkeypatch):
@@ -2116,10 +2200,11 @@ def test_fss_tool_loop_notifies_and_returns_answer(monkeypatch):
         [{"role": "user", "content": "how many WRs does PuddingFan have right now?"}],
         status_notify=notes.append,
     )
-    assert "PuddingFan holds 3 world records." in reply
+    assert reply == "PuddingFan holds 3 world records."
     assert any("Checking FastSnakeStats" in note for note in notes)
     assert calls["n"] == 2
-    assert "https://stats.googlesnakemods.com/" in reply
+    assert "Sources:" not in reply
+    assert "https://stats.googlesnakemods.com/" not in reply
 
 
 def test_fss_tool_loop_survives_lookup_errors(monkeypatch):
