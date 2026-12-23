@@ -215,15 +215,165 @@ async def is_reply_to_puddingbot(message: Message) -> bool:
     return authored_by_puddingbot(getattr(referenced, "author", None))
 
 
-def format_referenced_context(referenced) -> str:
+SPLIT_REPLY_WINDOW_SECONDS = 15
+SPLIT_REPLY_MAX_CHUNKS = 4
+SPLIT_REPLY_HISTORY_LIMIT = 6
+
+
+def format_referenced_context(referenced, *, content: Optional[str] = None, query: Optional[str] = None) -> str:
     if referenced is None:
         return format_reply_context("", "", unavailable=True)
     author = getattr(referenced, "author", None)
+    body = content if content is not None else _reply_message_text(referenced)
     return format_reply_context(
         _reply_author_name(author),
-        _reply_message_text(referenced),
+        body,
         self_reply=authored_by_puddingbot(author),
+        query=query,
     )
+
+
+def _message_id_str(message) -> Optional[str]:
+    value = getattr(message, "id", None)
+    if value is None:
+        return None
+    text = str(value).strip()
+    return text or None
+
+
+def _is_discord_reply_message(message) -> bool:
+    if getattr(message, "reference", None) is not None:
+        return True
+    reply_type = getattr(getattr(discord, "MessageType", None), "reply", None)
+    msg_type = getattr(message, "type", None)
+    return reply_type is not None and msg_type == reply_type
+
+
+def _split_reply_gap_ok(left, right) -> bool:
+    start = getattr(left, "created_at", None)
+    end = getattr(right, "created_at", None)
+    if start is None or end is None:
+        return True
+    try:
+        delta = abs((end - start).total_seconds())
+    except Exception:
+        return True
+    return delta <= SPLIT_REPLY_WINDOW_SECONDS
+
+
+def _is_puddingbot_continuation(message) -> bool:
+    """True for a plain follow-up chunk from PuddingBot, not a new Discord reply."""
+    return authored_by_puddingbot(getattr(message, "author", None)) and not _is_discord_reply_message(
+        message
+    )
+
+
+async def _iterate_channel_history(channel, **kwargs):
+    if channel is None or not hasattr(channel, "history"):
+        return
+    try:
+        iterator = channel.history(**kwargs)
+    except TypeError:
+        return
+    except (Forbidden, HTTPException, NotFound):
+        return
+    except Exception as exc:
+        print(f"[llm] split-reply history lookup failed: {type(exc).__name__}")
+        return
+    try:
+        async for item in iterator:
+            yield item
+    except (Forbidden, HTTPException, NotFound):
+        return
+    except Exception as exc:
+        print(f"[llm] split-reply history lookup failed: {type(exc).__name__}")
+        return
+
+
+async def stitch_puddingbot_reply(referenced, channel=None) -> tuple:
+    """Rebuild a split PuddingBot reply from adjacent follow-up chunks.
+
+    Returns `(text, message_ids)`. Non-bot messages, history errors, and missing
+    stand-in attributes leave the original single message unchanged.
+    """
+    original = _reply_message_text(referenced)
+    original_id = _message_id_str(referenced)
+    ids = {original_id} if original_id else set()
+    if referenced is None or not authored_by_puddingbot(getattr(referenced, "author", None)):
+        return original, ids
+
+    history_channel = channel or getattr(referenced, "channel", None)
+    if history_channel is None or not hasattr(history_channel, "history"):
+        return original, ids
+
+    before_rows = []
+    async for prior in _iterate_channel_history(
+        history_channel, limit=SPLIT_REPLY_HISTORY_LIMIT, before=referenced
+    ):
+        before_rows.append(prior)
+    after_rows = []
+    async for later in _iterate_channel_history(
+        history_channel, limit=SPLIT_REPLY_HISTORY_LIMIT, after=referenced
+    ):
+        after_rows.append(later)
+
+    stitched = [referenced]
+    # Walk backward through continuation chunks, then include the opening reply.
+    previous = referenced
+    for prior in before_rows:
+        if len(stitched) >= SPLIT_REPLY_MAX_CHUNKS:
+            break
+        prior_id = _message_id_str(prior)
+        if prior_id and prior_id in ids:
+            continue
+        if not authored_by_puddingbot(getattr(prior, "author", None)):
+            break
+        if not _split_reply_gap_ok(prior, previous):
+            break
+        if _is_discord_reply_message(referenced):
+            break
+        stitched.insert(0, prior)
+        if prior_id:
+            ids.add(prior_id)
+        previous = prior
+        if _is_discord_reply_message(prior):
+            break
+        if not _is_puddingbot_continuation(prior):
+            break
+
+    # If the user replied to a later chunk, keep only a reconstructed run that
+    # still starts at a PuddingBot message. Cap already applied.
+    nxt = referenced
+    for later in after_rows:
+        if len(stitched) >= SPLIT_REPLY_MAX_CHUNKS:
+            break
+        later_id = _message_id_str(later)
+        if later_id and later_id in ids:
+            continue
+        if not _is_puddingbot_continuation(later):
+            break
+        if not _split_reply_gap_ok(nxt, later):
+            break
+        stitched.append(later)
+        if later_id:
+            ids.add(later_id)
+        nxt = later
+
+    if len(stitched) == 1:
+        return original, ids
+    parts = [_reply_message_text(item) for item in stitched]
+    text = "\n".join(part for part in parts if part).strip() or original
+    return text, ids
+
+
+async def resolve_referenced_reply(message: Message):
+    """Fetch the replied-to message and stitch split PuddingBot chunks when needed."""
+    referenced = await fetch_referenced_message(message)
+    if referenced is None:
+        return None, "", set()
+    channel = getattr(referenced, "channel", None) or getattr(message, "channel", None)
+    text, ids = await stitch_puddingbot_reply(referenced, channel=channel)
+    return referenced, text, ids
 
 
 async def resolve_replied_to_context(message: Message) -> Optional[str]:
@@ -231,8 +381,12 @@ async def resolve_replied_to_context(message: Message) -> Optional[str]:
     reference = getattr(message, "reference", None)
     if reference is None:
         return None
-    referenced = await fetch_referenced_message(message)
-    return format_referenced_context(referenced)
+    referenced, text, _ids = await resolve_referenced_reply(message)
+    return format_referenced_context(
+        referenced,
+        content=text if referenced is not None else None,
+        query=getattr(message, "content", None),
+    )
 
 
 def _discord_identity(user) -> dict:
@@ -265,19 +419,22 @@ def _channel_message_payload(prior) -> Optional[dict]:
     }
 
 
-async def resolve_channel_context(message: Message) -> Optional[str]:
+async def resolve_channel_context(message: Message, skip_ids=None) -> Optional[str]:
     """Last few guild messages before the trigger, bounded for CPU prompt-eval."""
     if getattr(message, "guild", None) is None:
         return None
     channel = getattr(message, "channel", None)
     if channel is None or not hasattr(channel, "history"):
         return None
+    skip = {str(item) for item in (skip_ids or []) if item is not None and str(item)}
     skip_id = getattr(getattr(message, "reference", None), "message_id", None)
+    if skip_id is not None:
+        skip.add(str(skip_id))
     collected = []
     try:
         async for prior in channel.history(limit=16, before=message):
             prior_id = getattr(prior, "id", None)
-            if skip_id is not None and prior_id is not None and str(prior_id) == str(skip_id):
+            if prior_id is not None and str(prior_id) in skip:
                 continue
             payload = _channel_message_payload(prior)
             if payload:
@@ -480,16 +637,22 @@ async def send_message(message: Message, user_message: str, user="Nobody") -> No
         speaker = None
         mentioned_users = None
         referenced = None
+        referenced_text = ""
+        stitched_ids = set()
         if getattr(message, "reference", None) is not None:
-            referenced = await fetch_referenced_message(message)
+            referenced, referenced_text, stitched_ids = await resolve_referenced_reply(message)
         reply_to_bot = referenced is not None and authored_by_puddingbot(
             getattr(referenced, "author", None)
         )
         addressed = mentions_bot(user_message) or reply_to_bot
         if addressed:
             if getattr(message, "reference", None) is not None:
-                reply_context = format_referenced_context(referenced)
-            channel_context = await resolve_channel_context(message)
+                reply_context = format_referenced_context(
+                    referenced,
+                    content=referenced_text if referenced is not None else None,
+                    query=user_message,
+                )
+            channel_context = await resolve_channel_context(message, skip_ids=stitched_ids)
             speaker = _discord_identity(getattr(message, "author", None))
             mentioned_users = [
                 _discord_identity(user_obj)
