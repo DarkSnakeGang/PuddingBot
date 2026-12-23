@@ -196,6 +196,22 @@ def test_prompt_and_reply_do_not_cite_an_unrelated_wiki_page():
     assert "Portal_Mode" in kept
 
 
+def test_with_sources_skips_clarification_non_answers():
+    chunks = ["FastSnakeStats career\nSource: https://stats.googlesnakemods.com/"]
+    clarification = "I don't know what you're referring to. Could you clarify your question?"
+    reply = _with_sources(clarification, chunks)
+    assert reply == clarification
+    assert "Sources:" not in reply
+    assert "stats.googlesnakemods.com" not in reply
+
+    grounded = _with_sources(
+        "PuddingFan peaked at 4 simultaneous WRs on 2024-05-01.",
+        chunks,
+    )
+    assert "Sources:" in grounded
+    assert "https://stats.googlesnakemods.com/" in grounded
+
+
 REQUIRED_MODE_FACTS = {
     "Classic": ("original", "grow"),
     "Wall": ("wall", "odd fruit"),

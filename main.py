@@ -1,6 +1,7 @@
 from typing import Any, Final, Optional, List
 import io
 import os
+import threading
 import traceback
 import random
 import re
@@ -490,6 +491,154 @@ def split_discord_content(text: str, limit: int = DISCORD_CHUNK_LIMIT) -> List[s
     return [chunk for chunk in chunks if chunk]
 
 
+async def _delete_discord_message(sent) -> None:
+    """Best-effort delete for a temporary Discord status message."""
+    if sent is None:
+        return
+    delete = getattr(sent, "delete", None)
+    if delete is None:
+        return
+    try:
+        await delete()
+    except (NotFound, Forbidden, HTTPException) as exc:
+        print(f"[discord] status delete failed ({type(exc).__name__})")
+    except Exception as exc:
+        print(f"[discord] status delete failed ({type(exc).__name__})")
+
+
+class StatusTurn:
+    """Keep one temporary status message for a Discord turn, then replace or delete it.
+
+    `status_notify` runs on the LLM worker thread and schedules Discord I/O on the
+    bot loop. Later updates edit that same message. Final delivery closes the turn,
+    drains any in-flight send/edit, and ignores late notifies so a status line
+    cannot appear after the answer or leak uncleaned.
+
+    Editing the status message into the answer keeps a single clean reply. Discord
+    does not re-ping on edit; the status line was already posted as a reply to the
+    original message, so the answer stays in that thread. File attachments, empty
+    responses, and edit failures delete the status message and send normally so
+    the final reply can still mention the user.
+    """
+
+    def __init__(self, message: Message, target, loop, *, reply: bool):
+        self.message = message
+        self.target = target
+        self.loop = loop
+        self.reply = reply
+        self._lock = threading.Lock()
+        self._closed = False
+        self._futures: List[Any] = []
+        self._status_message = None
+        self._latest_text = ""
+        self._async_lock: Optional[asyncio.Lock] = None
+
+    def notify(self, text: str) -> None:
+        body = str(text or "").strip()
+        if not body:
+            return
+        with self._lock:
+            if self._closed:
+                return
+            self._latest_text = body
+            future = asyncio.run_coroutine_threadsafe(self._publish(), self.loop)
+            self._futures.append(future)
+
+    def _ensure_async_lock(self) -> asyncio.Lock:
+        if self._async_lock is None:
+            self._async_lock = asyncio.Lock()
+        return self._async_lock
+
+    async def _publish(self) -> None:
+        async with self._ensure_async_lock():
+            with self._lock:
+                if self._closed:
+                    return
+                text = self._latest_text
+            if not text:
+                return
+            current = self._status_message
+            if current is not None and hasattr(current, "edit"):
+                try:
+                    await current.edit(content=text)
+                    return
+                except (NotFound, Forbidden, HTTPException) as exc:
+                    print(f"[discord] status edit failed ({type(exc).__name__}); sending a new status")
+                except Exception as exc:
+                    print(f"[discord] status edit failed ({type(exc).__name__}); sending a new status")
+                await _delete_discord_message(current)
+                self._status_message = None
+            sent = await deliver_discord_content(
+                self.message,
+                self.target,
+                text,
+                reply=self.reply,
+                mention_author=False,
+            )
+            self._status_message = sent
+
+    async def drain(self) -> None:
+        with self._lock:
+            self._closed = True
+            futures = list(self._futures)
+        for future in futures:
+            try:
+                await asyncio.wrap_future(future)
+            except Exception as exc:
+                print(f"[discord] status update failed ({type(exc).__name__})")
+
+    async def delete_status(self) -> None:
+        current = self._status_message
+        self._status_message = None
+        await _delete_discord_message(current)
+
+    async def cleanup(self) -> None:
+        await self.drain()
+        await self.delete_status()
+
+    async def deliver_text(self, content: str, *, mention_author: bool = True, **kwargs: Any) -> None:
+        """Replace the status message with the final text reply when possible."""
+        await self.drain()
+        body = str(content or "")
+        if kwargs.get("file") is not None or not body:
+            await self.delete_status()
+            if body or kwargs.get("file") is not None:
+                await deliver_discord_content(
+                    self.message,
+                    self.target,
+                    body or None,
+                    reply=self.reply,
+                    mention_author=mention_author,
+                    **kwargs,
+                )
+            return
+
+        chunks = split_discord_content(body)
+        status = self._status_message
+        if status is not None and hasattr(status, "edit") and chunks:
+            try:
+                await status.edit(content=chunks[0])
+                self._status_message = None
+                for chunk in chunks[1:]:
+                    await self.target.send(content=chunk)
+                return
+            except (NotFound, Forbidden, HTTPException) as exc:
+                print(f"[discord] status-to-reply edit failed ({type(exc).__name__}); deleting status")
+            except Exception as exc:
+                print(f"[discord] status-to-reply edit failed ({type(exc).__name__}); deleting status")
+            await self.delete_status()
+        else:
+            await self.delete_status()
+        await deliver_discord_content(
+            self.message,
+            self.target,
+            body,
+            reply=self.reply,
+            mention_author=mention_author,
+            **kwargs,
+        )
+
+
 async def deliver_discord_content(
     message: Message,
     target,
@@ -543,18 +692,10 @@ async def send_message(message: Message, user_message: str, user="Nobody") -> No
         loop = asyncio.get_running_loop()
         bind_async_loop(loop)
         target = message.author if is_private else message.channel
+        status_turn = StatusTurn(message, target, loop, reply=not is_private)
 
         def status_notify(text: str) -> None:
-            asyncio.run_coroutine_threadsafe(
-                deliver_discord_content(
-                    message,
-                    target,
-                    text,
-                    reply=not is_private,
-                    mention_author=False,
-                ),
-                loop,
-            )
+            status_turn.notify(text)
 
         cleaned = wall.parse_pattern_input(user_message) if wall.is_pattern_message(user_message) else ""
         # "pattern" alone (or in a sentence) is chat, not a grid paste
@@ -674,6 +815,8 @@ async def send_message(message: Message, user_message: str, user="Nobody") -> No
             )
             if isinstance(response, PatternResult):
                 print("[PuddingBot]: " + response.content)
+                await status_turn.drain()
+                await status_turn.delete_status()
                 if response.png:
                     await deliver_discord_content(
                         message,
@@ -684,23 +827,17 @@ async def send_message(message: Message, user_message: str, user="Nobody") -> No
                         file=File(io.BytesIO(response.png), filename="wallall.png"),
                     )
                 elif response.content:
-                    await deliver_discord_content(
-                        message,
-                        target,
-                        response.content,
-                        reply=not is_private,
-                        mention_author=True,
-                    )
+                    await status_turn.deliver_text(response.content, mention_author=True)
             elif response:
                 print("[PuddingBot]: " + response)
-                await deliver_discord_content(
-                    message,
-                    target,
-                    response,
-                    reply=not is_private,
-                    mention_author=True,
-                )
+                await status_turn.deliver_text(response, mention_author=True)
+            else:
+                await status_turn.cleanup()
+        except Exception:
+            await status_turn.cleanup()
+            raise
         finally:
+            await status_turn.cleanup()
             stop_typing.set()
             if typing_future is not None:
                 try:
