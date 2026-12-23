@@ -1816,7 +1816,7 @@ def test_fss_player_formats_mocked_profile(monkeypatch):
     assert "WR count: 3 total (2 base game, 1 CE)" in text
     assert "Holds (filter: base game + CE combined):" in text
     assert "CE Mix" not in text
-    assert "Peak WRs: 4 on 2024-05-01" in text
+    assert "Peak simultaneous WRs: 4 on 2024-05-01" in text
     assert "Wall" in text
     assert "28s 485ms" in text
     assert "https://stats.googlesnakemods.com/" in text
@@ -2404,7 +2404,17 @@ def test_fss_compare_career_and_unheld_format_mocked_data(monkeypatch):
         return names.get(query.lower(), [])
 
     async def peak(name):
-        mapping = {"Alpha": {"name": "Alpha"}, "Beta": {"name": "Beta"}, "PuddingFan": {"name": "PuddingFan"}}
+        mapping = {
+            "Alpha": {"name": "Alpha"},
+            "Beta": {"name": "Beta"},
+            "PuddingFan": {
+                "name": "PuddingFan",
+                "totalRecords": 6,
+                "peakRecords": {"count": 4, "date": "2024-05-01"},
+                "peakPercentage": {"percentage": 2.5, "date": "2024-04-20"},
+                "latest": {"count": 3, "percentage": 1.5, "date": "2024-06-01"},
+            },
+        }
         return mapping.get(name)
 
     async def current():
@@ -2423,6 +2433,8 @@ def test_fss_compare_career_and_unheld_format_mocked_data(monkeypatch):
             {
                 "playerName": "PuddingFan",
                 "wrDays": 40,
+                "holds": 6,
+                "standingHolds": 3,
                 "bestAll": {"days": 12, "category": classic, "start": "2024-01-01"},
                 "bestStanding": {"days": 8, "category": wall, "start": "2024-02-01"},
             }
@@ -2459,7 +2471,13 @@ def test_fss_compare_career_and_unheld_format_mocked_data(monkeypatch):
 
     career = gpt.fss_career("puddingfan")
     assert "Player: PuddingFan" in career
+    assert "Peak simultaneous WRs: 4 on 2024-05-01" in career
+    assert "most WRs held at the same time" in career
+    assert "Peak WR share: 2.50% on 2024-04-20" in career
+    assert "Career WRs ever held: 6" in career
+    assert "Career WR holds: 6" in career
     assert "WR-days: 40" in career
+    assert "not a world-record count" in career
     assert "Best hold:" in career
     assert "12d" in career
     assert "filter: base game only (no CE)" in career

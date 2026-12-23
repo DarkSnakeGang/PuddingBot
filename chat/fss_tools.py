@@ -370,6 +370,68 @@ async def _resolve_player_name(player: str) -> Tuple[str, List[str]]:
     return player, []
 
 
+def _peak_percentage_text(value: Any) -> str:
+    try:
+        return f"{float(value):.2f}%"
+    except (TypeError, ValueError):
+        return str(value)
+
+
+def _player_search_peak_lines(peak: Optional[Dict[str, Any]]) -> List[str]:
+    """Format FastSnakeStats username-search peak stats with dates.
+
+    player-stats.json is the same source as the website player lookup:
+    peak simultaneous WRs, peak share, career totalRecords, and latest snapshot.
+    """
+    if not peak:
+        return []
+    lines: List[str] = []
+    peak_records = peak.get("peakRecords")
+    if isinstance(peak_records, dict):
+        count = peak_records.get("count")
+        day = peak_records.get("date")
+        if count is not None:
+            lines.append(
+                f"Peak simultaneous WRs: {count}"
+                + (f" on {day}" if day else "")
+                + " (most WRs held at the same time)"
+            )
+    elif peak_records is not None:
+        lines.append(
+            f"Peak simultaneous WRs: {peak_records} (most WRs held at the same time)"
+        )
+
+    peak_pct = peak.get("peakPercentage")
+    if isinstance(peak_pct, dict) and peak_pct.get("percentage") is not None:
+        day = peak_pct.get("date")
+        lines.append(
+            f"Peak WR share: {_peak_percentage_text(peak_pct.get('percentage'))}"
+            + (f" on {day}" if day else "")
+        )
+    elif peak_pct is not None and not isinstance(peak_pct, dict):
+        lines.append(f"Peak WR share: {peak_pct}")
+
+    total_records = peak.get("totalRecords")
+    if total_records is not None:
+        lines.append(
+            f"Career WRs ever held: {total_records} "
+            "(distinct WR holds across the career; not simultaneous, not WR-days)"
+        )
+
+    latest = peak.get("latest")
+    if isinstance(latest, dict) and latest.get("count") is not None:
+        day = latest.get("date")
+        share = latest.get("percentage")
+        share_text = (
+            f", {_peak_percentage_text(share)}" if share is not None else ""
+        )
+        lines.append(
+            f"Latest snapshot WRs: {latest.get('count')}{share_text}"
+            + (f" on {day}" if day else "")
+        )
+    return lines
+
+
 def _format_player(data: Dict[str, Any], ce_display: Optional[str]) -> str:
     cog = _fss_cog()
     ce = _normalize_fss_ce(ce_display, default="Mix")
@@ -389,14 +451,7 @@ def _format_player(data: Dict[str, Any], ce_display: Optional[str]) -> str:
         ),
     ]
     peak = data.get("all_peak_stats") or {}
-    peak_records = peak.get("peakRecords")
-    if isinstance(peak_records, dict):
-        count = peak_records.get("count")
-        day = peak_records.get("date")
-        if count is not None:
-            lines.append(f"Peak WRs: {count}" + (f" on {day}" if day else ""))
-    elif peak_records is not None:
-        lines.append(f"Peak WRs: {peak_records}")
+    lines.extend(_player_search_peak_lines(peak))
 
     matching = []
     for item in data.get("recent_activity") or []:
@@ -1288,7 +1343,28 @@ async def _career_async(player: str, tied: Optional[str], ce_display: Optional[s
         metrics = cog._career_metrics(row, tied_mode)
         player_name = row.get("playerName") or resolved
         lines.append(f"Player: {player_name}")
-        lines.append(f"WR-days: {metrics.get('wrDays') or 0}")
+        peak = None
+        try:
+            peak = await github_cache_fetcher.get_player_peak_stats(player_name)
+        except Exception as exc:
+            print(f"[fss] career peak lookup failed: {type(exc).__name__}")
+        peak_lines = _player_search_peak_lines(peak)
+        if peak_lines:
+            lines.append("FastSnakeStats player-search peak:")
+            lines.extend(peak_lines)
+        holds = row.get("holds")
+        if holds is not None:
+            lines.append(
+                f"Career WR holds: {holds} "
+                "(holds in this career filter; not simultaneous peak WRs, not WR-days)"
+            )
+        standing_holds = row.get("standingHolds")
+        if standing_holds is not None:
+            lines.append(f"Still standing: {standing_holds}")
+        lines.append(
+            f"WR-days: {metrics.get('wrDays') or 0} "
+            "(sum of days each hold lasted; not a world-record count)"
+        )
         best = _career_hold_text(metrics.get("bestAll"))
         standing = _career_hold_text(metrics.get("bestStanding"))
         lines.append(f"Best hold: {best or 'none'}")

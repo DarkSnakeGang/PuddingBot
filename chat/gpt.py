@@ -451,7 +451,7 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "fss_player",
-            "description": "Named player WR count. Not for who holds a category WR.",
+            "description": "Player WRs, peak simultaneous WRs, and peak dates.",
             "parameters": {
                 "type": "object",
                 "required": ["player"],
@@ -507,7 +507,7 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "fss_career",
-            "description": "One player's WR-days, best hold, and standing.",
+            "description": "Peak simultaneous WRs/dates, holds, WR-days.",
             "parameters": {
                 "type": "object",
                 "required": ["player"],
@@ -1605,8 +1605,45 @@ def _source_urls(chunks: List[str], answer: str) -> List[str]:
     return found
 
 
+_NON_ANSWER_RE = re.compile(
+    r"(?is)^\s*(?:"
+    r"i don'?t know what you(?:'re| are) referring to"
+    r"|i(?:'m| am) not sure what you(?:'re| are) referring to"
+    r"|could you clarify(?: your question)?"
+    r"|can you clarify(?: your question)?"
+    r"|please clarify(?: your question)?"
+    r"|what do you mean"
+    r"|i don'?t understand(?: (?:the|your) question)?"
+    r")"
+)
+
+
+def _looks_like_non_answer(answer: str) -> bool:
+    """True for clarification/refusal replies that should not cite tool sources."""
+    text = str(answer or "").strip()
+    if not text:
+        return True
+    if _NON_ANSWER_RE.search(text):
+        return True
+    lowered = text.lower()
+    if len(text) <= 180 and text.endswith("?") and any(
+        phrase in lowered
+        for phrase in (
+            "clarify",
+            "referring to",
+            "what do you mean",
+            "which player",
+            "who do you mean",
+        )
+    ):
+        return True
+    return False
+
+
 def _with_sources(answer: str, chunks: List[str]) -> str:
     answer = ground_wiki_citations(answer, chunks)
+    if _looks_like_non_answer(answer):
+        return _clip_reply_on_boundary(answer, REPLY_LIMIT) if len(answer) > REPLY_LIMIT else answer
     urls = _source_urls(chunks, answer)
     if not urls:
         return _clip_reply_on_boundary(answer, REPLY_LIMIT) if len(answer) > REPLY_LIMIT else answer
