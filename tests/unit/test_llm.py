@@ -546,6 +546,8 @@ def test_system_prompt_stays_compact_and_keeps_key_facts():
         "split=base vs CE, combined=base+CE",
         "Never give an unlabeled WR count",
         "label the view and give the breakdown",
+        "Do not add separate-date split peaks into the combined peak",
+        "use the on-that-date split",
     ):
         assert needle in text
     assert "SpaceDoge" not in text
@@ -1910,8 +1912,8 @@ def test_fss_player_formats_mocked_profile(monkeypatch):
     assert "Holds (filter: base game + CE combined):" in text
     assert "CE Mix" not in text
     assert "Peak simultaneous WRs (combined, base game + CE): 4 on 2024-05-01" in text
-    assert "Peak simultaneous WRs (split, base game only): 3 on 2024-04-01" in text
-    assert "Peak simultaneous WRs (split, CE only): 1 on 2024-05-01" in text
+    assert "Separate all-time peak (split, base game only): 3 on 2024-04-01" in text
+    assert "Separate all-time peak (split, CE only): 1 on 2024-05-01" in text
     assert "Wall" in text
     assert "28s 485ms" in text
     assert "https://stats.googlesnakemods.com/" in text

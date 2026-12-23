@@ -62,15 +62,21 @@ def test_split_peak_lines_label_base_and_ce():
         {"peakRecords": {"count": 26, "date": "2026-11-18"}},
     )
     assert lines == [
-        "Peak simultaneous WRs (split, base game only): 187 on 2026-02-08",
-        "Peak simultaneous WRs (split, CE only): 26 on 2026-11-18",
+        "Separate all-time peak (split, base game only): 187 on 2026-02-08",
+        "Separate all-time peak (split, CE only): 26 on 2026-11-18",
+        fss_tools.SEPARATE_PEAK_NOTE,
     ]
+    assert "187" in lines[0] and "26" in lines[1]
+    # Separate peaks must not be presented as the combined-peak breakdown.
+    assert "on that date" not in "\n".join(lines)
 
 
 def test_prompt_and_tool_contract_require_split_combined_labels():
     assert "split=base vs CE, combined=base+CE" in SYSTEM_PROMPT
     assert "Never give an unlabeled WR count" in SYSTEM_PROMPT
     assert "If asked for split or combined, answer that view and label it" in SYSTEM_PROMPT
+    assert "Do not add separate-date split peaks into the combined peak" in SYSTEM_PROMPT
+    assert "use the on-that-date split" in SYSTEM_PROMPT
     player = next(tool for tool in gpt.TOOLS if tool["function"]["name"] == "fss_player")
     career = next(tool for tool in gpt.TOOLS if tool["function"]["name"] == "fss_career")
     compare = next(tool for tool in gpt.TOOLS if tool["function"]["name"] == "fss_compare")
@@ -127,8 +133,8 @@ def test_fss_player_peak_question_exposes_screenshot_split_combined_breakdown(mo
     assert "WR views: split counts base game and CE separately; combined is base game + CE." in text
     assert "WR count (combined, base game + CE): 105 (split: 90 base game, 15 CE)" in text
     assert "Peak simultaneous WRs (combined, base game + CE): 190 on 2026-02-08" in text
-    assert "Peak simultaneous WRs (split, base game only): 187 on 2026-02-08" in text
-    assert "Peak simultaneous WRs (split, CE only): 26 on 2026-11-18" in text
+    assert "Separate all-time peak (split, base game only): 187 on 2026-02-08" in text
+    assert "Separate all-time peak (split, CE only): 26 on 2026-11-18" in text
     # The Discord screenshot answered with a bare unlabeled 190.
     assert "peaked at 190 simultaneous world records" not in text
     assert "Peak simultaneous WRs: 190" not in text
@@ -148,9 +154,9 @@ def test_fss_career_loads_split_peaks_from_longevity(monkeypatch):
             "id": "jpyw14kj",
             "name": "yIsThisMyName",
             "totalRecords": 362,
-            "peakRecords": {"count": 190, "date": "2026-02-08"},
+            "peakRecords": {"count": 3, "date": "2026-02-08"},
             "peakPercentage": {"percentage": 4.3, "date": "2026-02-08"},
-            "latest": {"count": 105, "percentage": 1.87, "date": "2026-12-23"},
+            "latest": {"count": 3, "percentage": 1.87, "date": "2026-02-08"},
         }
 
     async def career_rows(self, ce_display):
@@ -183,14 +189,119 @@ def test_fss_career_loads_split_peaks_from_longevity(monkeypatch):
     monkeypatch.setattr(FastSnakeStats, "_explorer_date_range", date_range)
 
     career = gpt.fss_career("y")
-    assert "Peak simultaneous WRs (combined, base game + CE): 190 on 2026-02-08" in career
-    assert "Peak simultaneous WRs (split, base game only): 2 on 2026-02-01" in career
-    assert "Peak simultaneous WRs (split, CE only): 1 on 2026-02-08" in career
+    assert (
+        "Peak simultaneous WRs (combined, base game + CE): 3 on 2026-02-08 "
+        "(most WRs held at the same time; on that date: 2 base game, 1 CE)"
+    ) in career
+    assert "on that date: 2 base game, 1 CE" in career
+    assert "Separate all-time peak (split, base game only): 2 on 2026-02-01" in career
+    assert "Separate all-time peak (split, CE only): 1 on 2026-02-08" in career
+    assert fss_tools.SEPARATE_PEAK_NOTE in career
     assert "Career WR holds (split, base game only): 12" in career
 
     mixed = gpt.fss_career("y", ce_display="Mix")
     assert "Career WR holds (combined, base game + CE): 12" in mixed
     assert "filter: base game + CE combined" in mixed
+
+
+def _screenshot_peak_holds():
+    """187 base + 3 CE on the combined peak date; CE later reaches its own peak of 26."""
+    pid = "jpyw14kj"
+    name = "yIsThisMyName"
+    holds = [_hold(CLASSIC, pid, name, "2026-02-08", "2026-02-09") for _ in range(187)]
+    holds.extend(_hold(CHESS, pid, name, "2026-02-08", "2026-02-09") for _ in range(3))
+    holds.extend(_hold(CHESS, pid, name, "2026-11-18", "2026-11-19") for _ in range(26))
+    return holds
+
+
+def test_counts_held_on_combined_peak_date_differ_from_separate_ce_peak():
+    holds = _screenshot_peak_holds()
+    assert fss_tools._counts_held_on_date(holds, "2026-02-08", "jpyw14kj", "yIsThisMyName") == (187, 3)
+    assert fss_tools._counts_held_on_date(holds, "2026-11-18", "jpyw14kj", "yIsThisMyName") == (0, 26)
+    assert 187 + 3 == 190
+    assert 187 + 26 != 190
+
+
+def test_fss_player_and_career_use_on_date_split_not_separate_ce_peak(monkeypatch):
+    from cogs.fastsnakestats import FastSnakeStats
+    from github_cache_fetcher import github_cache_fetcher
+
+    fss_tools.bind_async_loop(None)
+    holds = _screenshot_peak_holds()
+
+    async def search(query, limit=25):
+        return ["yIsThisMyName"]
+
+    async def peak(name):
+        return {
+            "id": "jpyw14kj",
+            "name": "yIsThisMyName",
+            "totalRecords": 362,
+            "peakRecords": {"count": 190, "date": "2026-02-08"},
+            "peakPercentage": {"percentage": 4.3, "date": "2026-02-08"},
+            "latest": {"count": 105, "percentage": 1.87, "date": "2026-12-23"},
+        }
+
+    async def player_data(self, player_name, date=None):
+        return {
+            "player_name": "yIsThisMyName",
+            "player_id": "jpyw14kj",
+            "world_records_held": 105,
+            "current_percentage": 1.87,
+            "total_world_records": 5610,
+            "main": {
+                "held": 79,
+                "peak_stats": {"peakRecords": {"count": 187, "date": "2026-02-08"}},
+            },
+            "ce": {
+                "held": 26,
+                "peak_stats": {"peakRecords": {"count": 26, "date": "2026-11-18"}},
+            },
+            "all_peak_stats": await peak("yIsThisMyName"),
+            "date": "2026-12-23",
+            "recent_activity": [],
+        }
+
+    async def career_rows(self, ce_display):
+        return [
+            {
+                "playerName": "yIsThisMyName",
+                "playerId": "jpyw14kj",
+                "wrDays": 40,
+                "holds": 12,
+                "standingHolds": 8,
+                "bestAll": {"days": 12, "category": CLASSIC, "start": "2024-01-01"},
+                "bestStanding": {"days": 8, "category": WALL, "start": "2024-02-01"},
+            }
+        ]
+
+    async def longevity(mode="standing"):
+        return holds
+
+    async def date_range(self):
+        return "2026-02-08", "2026-11-18"
+
+    monkeypatch.setattr(github_cache_fetcher, "search_player_names", search)
+    monkeypatch.setattr(github_cache_fetcher, "get_player_peak_stats", peak)
+    monkeypatch.setattr(github_cache_fetcher, "get_longevity", longevity)
+    monkeypatch.setattr(FastSnakeStats, "get_player_data", player_data)
+    monkeypatch.setattr(FastSnakeStats, "_get_career_rows", career_rows)
+    monkeypatch.setattr(FastSnakeStats, "_explorer_date_range", date_range)
+
+    expected = (
+        "Peak simultaneous WRs (combined, base game + CE): 190 on 2026-02-08 "
+        "(most WRs held at the same time; on that date: 187 base game, 3 CE)"
+    )
+    player = gpt.fss_player("y")
+    career = gpt.fss_career("y")
+    for text in (player, career):
+        assert expected in text
+        assert "Separate all-time peak (split, base game only): 187 on 2026-02-08" in text
+        assert "Separate all-time peak (split, CE only): 26 on 2026-11-18" in text
+        assert fss_tools.SEPARATE_PEAK_NOTE in text
+        # The misleading sum the model could invent from separate peaks.
+        assert "187 base game, 26 CE" not in text
+        assert "on that date: 187 base game, 26 CE" not in text
 
 
 def test_fss_compare_and_rankings_label_split_or_combined(monkeypatch):

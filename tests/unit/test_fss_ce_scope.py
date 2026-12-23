@@ -182,8 +182,8 @@ def test_fss_tools_print_unambiguous_scope_labels(monkeypatch):
     default_player = gpt.fss_player("puddingfan")
     assert "WR count (combined, base game + CE): 3 (split: 2 base game, 1 CE)" in default_player
     assert "Peak simultaneous WRs (combined, base game + CE): 4 on 2024-05-01" in default_player
-    assert "Peak simultaneous WRs (split, base game only): 3 on 2024-04-01" in default_player
-    assert "Peak simultaneous WRs (split, CE only): 2 on 2024-05-01" in default_player
+    assert "Separate all-time peak (split, base game only): 3 on 2024-04-01" in default_player
+    assert "Separate all-time peak (split, CE only): 2 on 2024-05-01" in default_player
     _assert_scope(default_player, "Mix")
     assert "Holds (filter: base game + CE combined):" in default_player
     assert "Chess" in default_player

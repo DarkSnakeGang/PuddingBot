@@ -77,7 +77,7 @@ def test_fss_player_and_career_surface_player_search_peak_dates(monkeypatch):
     player = gpt.fss_player("BennyBennion1")
     assert "Peak simultaneous WRs (combined, base game + CE): 4 on 2026-12-23" in player
     assert "most WRs held at the same time" in player
-    assert "Peak simultaneous WRs (split, base game only): 4 on 2026-12-23" in player
+    assert "Separate all-time peak (split, base game only): 4 on 2026-12-23" in player
     assert "Peak WR share (combined, base game + CE): 0.11% on 2025-12-03" in player
     assert "Career WRs ever held (combined, base game + CE): 8" in player
     assert "Latest snapshot WRs (combined, base game + CE): 4, 0.07% on 2026-12-23" in player
