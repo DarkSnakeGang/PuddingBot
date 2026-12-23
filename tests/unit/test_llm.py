@@ -493,7 +493,7 @@ def test_prompt_asks_the_model_to_call_tools():
 
 def test_system_prompt_stays_compact_and_keeps_key_facts():
     text = clear_context()[0]["content"]
-    assert 2500 <= len(text) <= 3800
+    assert 2500 <= len(text) <= 4100
     for needle in (
         "web_search",
         "fetch_page",
@@ -543,6 +543,9 @@ def test_system_prompt_stays_compact_and_keeps_key_facts():
         "never claim someone isn't in the WR database without checking",
         "FSS Mix, No CE, and CE are leaderboard filters",
         "never game categories",
+        "split=base vs CE, combined=base+CE",
+        "Never give an unlabeled WR count",
+        "label the view and give the breakdown",
     ):
         assert needle in text
     assert "SpaceDoge" not in text
@@ -1875,8 +1878,14 @@ def test_fss_player_formats_mocked_profile(monkeypatch):
             "world_records_held": 3,
             "current_percentage": 1.5,
             "total_world_records": 200,
-            "main": {"held": 2},
-            "ce": {"held": 1},
+            "main": {
+                "held": 2,
+                "peak_stats": {"peakRecords": {"count": 3, "date": "2024-04-01"}},
+            },
+            "ce": {
+                "held": 1,
+                "peak_stats": {"peakRecords": {"count": 1, "date": "2024-05-01"}},
+            },
             "all_peak_stats": {"peakRecords": {"count": 4, "date": "2024-05-01"}},
             "date": "2024-06-01",
             "recent_activity": [
@@ -1897,10 +1906,12 @@ def test_fss_player_formats_mocked_profile(monkeypatch):
 
     text = gpt.fss_player("puddingfan")
     assert "PuddingFan" in text
-    assert "WR count: 3 total (2 base game, 1 CE)" in text
+    assert "WR count (combined, base game + CE): 3 (split: 2 base game, 1 CE)" in text
     assert "Holds (filter: base game + CE combined):" in text
     assert "CE Mix" not in text
-    assert "Peak simultaneous WRs: 4 on 2024-05-01" in text
+    assert "Peak simultaneous WRs (combined, base game + CE): 4 on 2024-05-01" in text
+    assert "Peak simultaneous WRs (split, base game only): 3 on 2024-04-01" in text
+    assert "Peak simultaneous WRs (split, CE only): 1 on 2024-05-01" in text
     assert "Wall" in text
     assert "28s 485ms" in text
     assert "https://stats.googlesnakemods.com/" in text
@@ -2556,12 +2567,12 @@ def test_fss_compare_career_and_unheld_format_mocked_data(monkeypatch):
 
     career = gpt.fss_career("puddingfan")
     assert "Player: PuddingFan" in career
-    assert "Peak simultaneous WRs: 4 on 2024-05-01" in career
+    assert "Peak simultaneous WRs (combined, base game + CE): 4 on 2024-05-01" in career
     assert "most WRs held at the same time" in career
-    assert "Peak WR share: 2.50% on 2024-04-20" in career
-    assert "Career WRs ever held: 6" in career
-    assert "Career WR holds: 6" in career
-    assert "WR-days: 40" in career
+    assert "Peak WR share (combined, base game + CE): 2.50% on 2024-04-20" in career
+    assert "Career WRs ever held (combined, base game + CE): 6" in career
+    assert "Career WR holds (split, base game only): 6" in career
+    assert "WR-days (split, base game only): 40" in career
     assert "not a world-record count" in career
     assert "Best hold:" in career
     assert "12d" in career
