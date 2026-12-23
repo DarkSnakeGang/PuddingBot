@@ -7,6 +7,11 @@ from typing import Any, Dict, Iterable, List, Optional, Sequence
 
 _SELF_WORDS = frozenset({"me", "i", "my", "myself", "mine"})
 _MENTION_RE = re.compile(r"<@!?(\d+)>")
+# Exact Discord names (case-insensitive, stripped) that differ from FastSnakeStats.
+# Discord user "y" is FastSnakeStats player yIsThisMyName.
+_DISCORD_FSS_ALIASES = {
+    "y": "yIsThisMyName",
+}
 
 
 def normalize_name(value: Any) -> str:
@@ -27,10 +32,47 @@ def discord_name_candidates(identity: Optional[Dict[str, Any]]) -> List[str]:
     return names
 
 
+def _catalog_player_name(name: str, catalog: Optional[Dict[str, str]]) -> Optional[str]:
+    if not catalog or not name:
+        return None
+    needle = name.lower()
+    for key, value in catalog.items():
+        if str(key).lower() == needle or str(value).lower() == needle:
+            return value
+    folded = normalize_name(name)
+    if not folded:
+        return None
+    for key, value in catalog.items():
+        if normalize_name(key) == folded or normalize_name(value) == folded:
+            return value
+    return None
+
+
+def aliased_fss_player(name: Any, catalog: Optional[Dict[str, str]] = None) -> Optional[str]:
+    """Map an exact Discord alias such as 'y' to its FastSnakeStats player.
+
+    Matching is case-insensitive and stripped, never a substring of a longer name.
+    """
+    raw = str(name or "").strip()
+    if raw.startswith("@"):
+        raw = raw[1:].strip()
+    if not raw:
+        return None
+    target = _DISCORD_FSS_ALIASES.get(raw.lower())
+    if not target:
+        return None
+    return _catalog_player_name(target, catalog) or target
+
+
+def canonical_player_query(name: Any, catalog: Optional[Dict[str, str]] = None) -> str:
+    """Rewrite an exact Discord alias to the FastSnakeStats player name."""
+    raw = str(name or "").strip()
+    return aliased_fss_player(raw, catalog) or raw
+
+
 def match_fss_player(candidates: Sequence[str], catalog: Dict[str, str]) -> Optional[str]:
     """Exact case-insensitive match, then punctuation-stripped match."""
-    if not catalog:
-        return None
+    catalog = catalog or {}
     lowered = {key.lower(): value for key, value in catalog.items()}
     normalized = {}
     for key, value in catalog.items():
@@ -39,6 +81,11 @@ def match_fss_player(candidates: Sequence[str], catalog: Dict[str, str]) -> Opti
     for candidate in candidates:
         raw = str(candidate or "").strip()
         if not raw:
+            continue
+        aliased = aliased_fss_player(raw, catalog)
+        if aliased:
+            return aliased
+        if not catalog:
             continue
         hit = lowered.get(raw.lower())
         if hit:
@@ -89,6 +136,9 @@ def resolve_player_token(token: str, speaker_player: Optional[str], mention_play
         return mention_players[ids[0]]
     if raw in mention_players:
         return mention_players[raw]
+    aliased = aliased_fss_player(raw)
+    if aliased:
+        return aliased
     return raw
 
 
