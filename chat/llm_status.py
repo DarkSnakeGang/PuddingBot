@@ -8,7 +8,7 @@ from typing import List, Optional, Tuple
 
 import requests
 
-from chat import gpt, llm_host
+from chat import gpt, llm_errors, llm_host
 from chat.host_specs import (
     HostSpecs,
     detect_host_specs,
@@ -111,6 +111,7 @@ def format_llm_status(
         "",
         "**LLM**",
         f"- Configured: {model} / {quant}",
+        f"- Context: {llm_host.context_tokens()} tokens",
         f"- State: {state}",
         f"- Queue: {queue_text}",
         f"- llama-server: {'running' if running else 'stopped'}, {health_text}",
@@ -118,6 +119,9 @@ def format_llm_status(
     last_reply = llm_host.format_last_reply()
     if last_reply:
         lines.append(f"- {last_reply}")
+    last_error = llm_errors.last_error_summary()
+    if last_error:
+        lines.append(f"- Last error: {last_error}")
     if files:
         lines.append("- Weights on disk:")
         for name, size in files[:12]:

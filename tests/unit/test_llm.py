@@ -509,6 +509,7 @@ def test_system_prompt_stays_compact_and_keeps_key_facts():
         "<think>",
         "PuddingBot",
         "/llm-status",
+        "/llm-errors",
         "/llm-bench",
         "/random-images",
         "https://stats.googlesnakemods.com/",

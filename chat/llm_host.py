@@ -13,7 +13,9 @@ is used when that smaller file fits.
 from __future__ import annotations
 
 import atexit
+import json
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -55,7 +57,8 @@ LLAMA_TARBALL_BYTES = 23861853
 
 DEFAULT_DISK_MARGIN = 3 * GiB
 DEFAULT_RAM_RESERVE = int(2.5 * GiB)
-DEFAULT_CONTEXT = 4096
+DEFAULT_CONTEXT = 12288
+HTTP_ERROR_DETAIL_LIMIT = 500
 DEFAULT_PORT = 18080
 DEFAULT_MAX_TOKENS = 1024
 DEFAULT_LOAD_TIMEOUT = 3600
@@ -156,6 +159,86 @@ class LLMError(Exception):
         super().__init__(message)
         self.kind = kind
         self.status_code = status_code
+
+
+_CONTEXT_OVERFLOW_NEEDLES = (
+    "exceed_context_size",
+    "exceeds the available context",
+    "context size has been exceeded",
+    "context length exceeded",
+    "maximum context length",
+    "prompt is too long",
+    "requested tokens exceed",
+    "too many tokens",
+    "n_ctx",
+)
+
+
+def is_context_overflow_error(exc: BaseException) -> bool:
+    """True when llama-server rejected the prompt for exceeding the context window."""
+    kind = str(getattr(exc, "kind", "") or "").strip().lower()
+    if kind in {"context", "context_overflow", "exceed_context_size_error"}:
+        return True
+    text = str(exc or "").lower()
+    return any(needle in text for needle in _CONTEXT_OVERFLOW_NEEDLES)
+
+
+def _collapse_error_text(text: str, limit: int = HTTP_ERROR_DETAIL_LIMIT) -> str:
+    cleaned = re.sub(r"\s+", " ", str(text or "")).strip()
+    if len(cleaned) <= limit:
+        return cleaned
+    return cleaned[: max(1, limit - 3)].rstrip() + "..."
+
+
+def _detail_from_error_payload(parsed: Any) -> str:
+    if isinstance(parsed, str) and parsed.strip():
+        return parsed.strip()
+    if not isinstance(parsed, dict):
+        return ""
+    err = parsed.get("error")
+    if isinstance(err, str) and err.strip():
+        return err.strip()
+    if isinstance(err, dict):
+        kind = str(err.get("type") or err.get("code") or "").strip()
+        message = str(err.get("message") or err.get("msg") or "").strip()
+        if kind and message:
+            return f"{kind}: {message}"
+        return message or kind
+    message = parsed.get("message")
+    if isinstance(message, str) and message.strip():
+        return message.strip()
+    return ""
+
+
+def http_error_detail(response: Any) -> str:
+    """Preserve llama-server's HTTP error body, including JSON type and message."""
+    status = int(getattr(response, "status_code", 0) or 0)
+    raw = ""
+    try:
+        raw = str(getattr(response, "text", "") or "")
+    except Exception:
+        raw = ""
+    parsed = None
+    loader = getattr(response, "json", None)
+    if callable(loader):
+        try:
+            parsed = loader()
+        except Exception:
+            parsed = None
+    if parsed is None and raw.strip()[:1] in "{[":
+        try:
+            parsed = json.loads(raw)
+        except ValueError:
+            parsed = None
+    detail = _detail_from_error_payload(parsed) or raw.strip() or "empty response body"
+    return f"llama-server returned HTTP {status}: {_collapse_error_text(detail)}"
+
+
+def llm_error_from_response(response: Any) -> LLMError:
+    status = int(getattr(response, "status_code", 0) or 0)
+    message = http_error_detail(response)
+    kind = "context_overflow" if is_context_overflow_error(LLMError(message, kind="http", status_code=status)) else "http"
+    return LLMError(message, kind=kind, status_code=status)
 
 
 class DownloadError(Exception):
@@ -1510,16 +1593,23 @@ def _post_chat(payload: Dict[str, Any], timeout: int, record_timing: bool = True
         raise LLMError("the model timed out", kind="timeout") from exc
     except requests.ConnectionError as exc:
         raise LLMError("could not reach llama-server", kind="connection") from exc
+    except requests.HTTPError as exc:
+        response = getattr(exc, "response", None)
+        if response is not None:
+            raise llm_error_from_response(response) from exc
+        raise LLMError(f"llama-server HTTP error: {exc}", kind="http") from exc
     except requests.RequestException as exc:
-        raise LLMError(f"llama-server request failed: {type(exc).__name__}", kind="http") from exc
+        response = getattr(exc, "response", None)
+        if response is not None and int(getattr(response, "status_code", 0) or 0) >= 400:
+            raise llm_error_from_response(response) from exc
+        detail = _collapse_error_text(str(exc) or type(exc).__name__)
+        raise LLMError(
+            f"llama-server request failed: {type(exc).__name__}: {detail}",
+            kind="http",
+        ) from exc
     wall_s = time.perf_counter() - started
     if response.status_code >= 400:
-        body = (response.text or "")[:400]
-        raise LLMError(
-            f"llama-server returned HTTP {response.status_code}: {body}",
-            kind="http",
-            status_code=response.status_code,
-        )
+        raise llm_error_from_response(response)
     try:
         data = response.json()
         message = data["choices"][0]["message"]

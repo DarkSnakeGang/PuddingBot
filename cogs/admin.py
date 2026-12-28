@@ -341,6 +341,41 @@ class Admin(commands.Cog):
         await interaction.followup.send(text, ephemeral=True)
 
     @app_commands.command(
+        name="llm-errors",
+        description="Show recent local LLM errors (admin only)",
+    )
+    @app_commands.default_permissions(administrator=True)
+    async def llm_errors_command(self, interaction: discord.Interaction):
+        if not interaction.guild:
+            await interaction.response.send_message(
+                "Run this in the server.",
+                ephemeral=True,
+            )
+            return
+
+        is_admin = (
+            isinstance(interaction.user, discord.Member)
+            and interaction.user.guild_permissions.administrator
+        )
+        if not (self._is_owner(interaction.user.id) or is_admin):
+            await interaction.response.send_message(
+                "You need the **Administrator** permission to run this command.",
+                ephemeral=True,
+            )
+            return
+
+        await interaction.response.defer(ephemeral=True)
+        from chat.llm_errors import format_llm_errors
+
+        try:
+            text = await asyncio.to_thread(format_llm_errors)
+        except Exception as error:
+            text = f"Could not read LLM errors: {error}"
+        if len(text) > 1900:
+            text = text[:1897].rstrip() + "..."
+        await interaction.followup.send(text, ephemeral=True)
+
+    @app_commands.command(
         name="llm-bench",
         description="Benchmark local LLM reply speed (admin only)",
     )

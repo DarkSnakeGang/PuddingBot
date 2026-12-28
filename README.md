@@ -68,7 +68,7 @@ Optional `.env` settings (defaults in parentheses):
 | `LLM_THINKING_BUDGET` | Max thinking tokens for selective capped thinking (`384`, clamped to `64`–`512`) |
 | `LLM_MODEL_DIR` | GGUF directory (`/root/.ollama/gguf` when that volume is writable) |
 | `LLM_MODEL_PATH` | Use this file and skip the download |
-| `LLM_CONTEXT` | Context length (`4096`) |
+| `LLM_CONTEXT` | Context length (`12288`) |
 | `LLM_MAX_TOKENS` | Max tokens per model reply (`1024`) |
 | `LLM_THREADS` | CPU threads (usable cores, 4 on the current host) |
 | `LLM_TIMEOUT` / `LLM_RETRY_TIMEOUT` | Per-reply inference timeouts in seconds (`600` / `900`) |
@@ -97,7 +97,8 @@ Chat runs on llama.cpp (`llama-server`, CPU only). The default model is the offi
 - `pattern <90-cell grid>` - Solve a wall pattern (pudding clipboard paste works as-is)
 - `/wallall` - Same Wall All solver via slash command
 - `/random-images` - Turn surprise meme images on or off for yourself (default on). Leave the choice empty to check. The reply is only visible to you. Opt-outs are stored in `random_image_state.json` (not committed; kept across self-updates and restarts). This does not change `gif <emotion>` or any other command.
-- `/llm-status` - Admin only. Shows cgroup-aware CPU, RAM, and disk specs, the current local model state, the chat queue, and the last reply's wall time and token rates when a completion has finished. The reply is only visible to you.
+- `/llm-status` - Admin only. Shows cgroup-aware CPU, RAM, and disk specs, the configured context size, the current local model state, the chat queue, the last reply's wall time and token rates when a completion has finished, and a one-line last error if one has been recorded since startup. The reply is only visible to you.
+- `/llm-errors` - Admin only. Shows the recent in-memory LLM/chat errors recorded since startup, including timestamp, kind, detail, and approximate prompt size. The reply is only visible to you.
 - `/llm-bench` - Admin only. Runs a two-turn live speed check against llama-server with the real system prompt and tools, then reports Turn 1, warm-cache Turn 2, and whether Turn 1 finished in under 60 seconds. The reply is only visible to you.
 
 ## File Structure
