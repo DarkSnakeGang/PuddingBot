@@ -18,7 +18,7 @@ from urllib.parse import parse_qs, quote_plus, urlparse, unquote
 import requests
 
 import net_safety
-from chat import llm_host
+from chat import llm_errors, llm_host
 from chat.fss_tools import (
     bind_async_loop,
     fss_career,
@@ -919,9 +919,55 @@ def set_turn_context(**kwargs: Any) -> None:
 
 
 def clear_turn_context() -> None:
-    for key in ("speaker_player", "mention_players", "speaker_unmatched"):
+    for key in ("speaker_player", "mention_players", "speaker_unmatched", "overflow_retried"):
         if hasattr(_TURN, key):
             delattr(_TURN, key)
+
+
+_CHANNEL_CONTEXT_BLOCK_RE = re.compile(
+    r"Recent channel messages \(oldest first; not the current question\):\n(?:- [^\n]*(?:\n|$))+",
+    re.IGNORECASE,
+)
+_REPLY_CONTEXT_RE = re.compile(
+    r"(?:Replied-to message(?: from [^\n:]+)?:[^\n]*|"
+    r"Replied-to message: unavailable[^\n]*|"
+    r"Replying to your \(PuddingBot's\) earlier message:[^\n]*)\n*",
+    re.IGNORECASE,
+)
+
+
+def _strip_optional_turn_context(text: str) -> str:
+    cleaned = _CHANNEL_CONTEXT_BLOCK_RE.sub("", text or "")
+    cleaned = _REPLY_CONTEXT_RE.sub("", cleaned)
+    cleaned = re.sub(r"\n{3,}", "\n\n", cleaned)
+    return cleaned.strip()
+
+
+def trim_context_messages(messages: List[Dict[str, Any]]) -> bool:
+    """Drop older history and channel/reply context so a prompt can fit the window."""
+    if not messages:
+        return False
+    changed = False
+    last_user = None
+    for index, message in enumerate(messages):
+        if isinstance(message, dict) and message.get("role") == "user":
+            last_user = index
+    if last_user is not None:
+        start = 1 if messages and isinstance(messages[0], dict) and messages[0].get("role") == "system" else 0
+        if last_user > start:
+            del messages[start:last_user]
+            changed = True
+    for message in messages:
+        if not isinstance(message, dict) or message.get("role") != "user":
+            continue
+        content = message.get("content")
+        if not isinstance(content, str):
+            continue
+        stripped = _strip_optional_turn_context(content)
+        if stripped and stripped != content:
+            message["content"] = stripped
+            changed = True
+    return changed
 
 
 def _resolved_player(value: Any) -> str:
@@ -1622,6 +1668,13 @@ def _complete(
     try:
         return llm_host.chat_completion(messages, tools=tools, timeout=timeout, **kwargs)
     except llm_host.LLMError as exc:
+        if llm_host.is_context_overflow_error(exc) and not getattr(_TURN, "overflow_retried", False):
+            setattr(_TURN, "overflow_retried", True)
+            if isinstance(messages, list) and trim_context_messages(messages):
+                print("[llm] context overflow; trimmed older context and retrying once")
+                _notify(status_notify, "That conversation was too long, retrying with a shorter context...")
+                return llm_host.chat_completion(messages, tools=tools, timeout=timeout, **kwargs)
+            raise
         if tool_choice and exc.kind == "http" and exc.status_code == 400:
             print(f"[llm] tool_choice={tool_choice!r} rejected; retrying with auto")
             retry_kwargs = dict(kwargs)
@@ -2023,6 +2076,7 @@ def chat_with_gpt(messages: List[Dict[str, Any]], status_notify=None) -> str:
     waiting = llm_host.user_status_message()
     if waiting:
         return waiting
+    setattr(_TURN, "overflow_retried", False)
     ticket: Optional[_ChatTicket] = None
     try:
         ticket, position = _chat_queue.try_enter()
@@ -2037,11 +2091,17 @@ def chat_with_gpt(messages: List[Dict[str, Any]], status_notify=None) -> str:
         return _generate(messages, status_notify)
     except llm_host.LLMError as exc:
         print(f"[llm] chat failed: {exc}")
+        llm_errors.record_error(kind=exc.kind or "http", message=str(exc), messages=messages)
         if exc.kind == "not_ready":
             return llm_host.user_status_message() or "The AI model is warming up. Ask again in a bit."
         return "Sorry, I hit a temporary AI error. Please try again in a moment."
     except Exception as exc:
         print(f"[llm] unexpected chat error: {type(exc).__name__}: {exc}")
+        llm_errors.record_error(
+            kind="unexpected",
+            message=f"{type(exc).__name__}: {exc}",
+            messages=messages,
+        )
         return "Sorry, something went wrong while generating a reply. Please try again."
     finally:
         if ticket is not None:
